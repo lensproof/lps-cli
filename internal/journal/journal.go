@@ -1,0 +1,368 @@
+// Package journal decides which Idempotency-Key a file is signed with, before any byte is
+// sent, so a rerun after a lost answer, a crash, or a timeout reaches the API with the key it
+// already holds instead of a new one that would be billed again.
+//
+// It follows the API's published key rules (https://sign.lensproof.app/docs/limits):
+//   - A key binds at its first admitted request and lives 24 hours from that admission.
+//   - A billed key has one free replay; after that the API refuses it.
+//   - A refusal before admission (bad key, paused organization, bad header, rate limit)
+//     leaves the key as it was.
+//   - Starter workspaces ignore the key, so every admitted request is a new signature.
+//
+// The CLI cannot see when the API admitted a request, so it counts the 24 hours from the
+// first send that might have been admitted, less a margin for clock skew and upload time.
+// Past that point a rerun could be billed as a fresh request, so the journal refuses it
+// (NeedsNewKeyError) and the caller has to ask for a new key on purpose.
+package journal
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+)
+
+const (
+	// TTL is how long the API keeps a key, from the request it admitted.
+	TTL = 24 * time.Hour
+	// ReuseWindow is how long after the first possibly admitted send the journal reuses a key.
+	ReuseWindow = TTL - time.Hour
+	// PruneAfter is how long an entry is kept after its last use, so a rerun days later
+	// still learns that the file was delivered.
+	PruneAfter = 30 * 24 * time.Hour
+)
+
+type Journal struct {
+	dir string
+	now func() time.Time
+}
+
+// Lease is the key to send. Reused says it came from an earlier run.
+type Lease struct {
+	Key    string
+	Reused bool
+	// Exposed says an earlier send of this key may have been billed.
+	Exposed bool
+}
+
+// NeedsNewKeyError says that sending this file again could be billed, so the caller has to
+// ask for a new key on purpose.
+type NeedsNewKeyError struct {
+	Key         string
+	Delivered   bool
+	Starter     bool
+	Corrupt     bool
+	Output      string
+	FirstSentAt time.Time
+}
+
+func (e *NeedsNewKeyError) Error() string {
+	switch {
+	case e.Corrupt:
+		return "the journal entry for this file is unreadable"
+	case e.Starter:
+		return "this file was signed by a starter workspace, which bills every request"
+	case e.Delivered:
+		return "this file's signature was delivered and its key's free replay window has passed"
+	default:
+		return "this file's key was sent more than a day ago and the API may treat it as new"
+	}
+}
+
+type entry struct {
+	Key string `json:"idempotencyKey"`
+	// ExposedAt is the first send that may have been admitted. Zero while every send was
+	// refused before admission.
+	ExposedAt time.Time `json:"exposedAt,omitzero"`
+	// PendingAt is a send whose outcome is not recorded yet. A crash leaves it set, and the
+	// next run counts it as possibly admitted.
+	PendingAt   time.Time `json:"pendingAt,omitzero"`
+	DeliveredAt time.Time `json:"deliveredAt,omitzero"`
+	Output      string    `json:"output,omitempty"`
+	Starter     bool      `json:"starter,omitempty"`
+	TouchedAt   time.Time `json:"touchedAt"`
+}
+
+// settle folds a send with no recorded outcome into ExposedAt.
+func (e *entry) settle() {
+	if !e.PendingAt.IsZero() && (e.ExposedAt.IsZero() || e.PendingAt.Before(e.ExposedAt)) {
+		e.ExposedAt = e.PendingAt
+	}
+	e.PendingAt = time.Time{}
+}
+
+// ID names a file's entry: the API origin and the file's bytes.
+func ID(origin string, data []byte) string {
+	h := sha256.New()
+	h.Write([]byte(origin))
+	h.Write([]byte{0})
+	h.Write(data)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// Open uses dir, creating it readable by this user only when it does not exist, and removes
+// entries untouched for PruneAfter.
+func Open(dir string, now func() time.Time) (*Journal, error) {
+	if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return nil, err
+		}
+		if err := os.Chmod(dir, 0o700); err != nil {
+			return nil, err
+		}
+	} else if err != nil {
+		return nil, err
+	} else if fi, _ := os.Stat(dir); !fi.IsDir() {
+		return nil, fmt.Errorf("%s is not a folder", dir)
+	} else if runtime.GOOS != "windows" && fi.Mode().Perm()&0o022 != 0 {
+		// Another user could plant entries or symlinks in a shared folder.
+		return nil, fmt.Errorf("%s can be written by other users; use a folder only you can write", dir)
+	}
+	j := &Journal{dir: dir, now: now}
+	j.prune()
+	return j, nil
+}
+
+// prune removes entries and approved markers unused for PruneAfter. An unreadable one goes by
+// its file time, so a corrupt file does not stay forever.
+func (j *Journal) prune() {
+	names, _ := filepath.Glob(filepath.Join(j.dir, "*.json"))
+	markers, _ := filepath.Glob(filepath.Join(j.dir, "*.approved"))
+	for _, p := range append(names, markers...) {
+		fi, err := os.Lstat(p)
+		if err != nil || !fi.Mode().IsRegular() {
+			continue
+		}
+		last := fi.ModTime()
+		if strings.HasSuffix(p, ".json") {
+			if e, err := read(p); err == nil {
+				last = e.TouchedAt
+			}
+		} else if raw, err := os.ReadFile(p); err == nil {
+			if at, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(string(raw))); err == nil {
+				last = at
+			}
+		}
+		if j.now().Sub(last) > PruneAfter {
+			os.Remove(p)
+		}
+	}
+}
+
+// Acquire returns the key to send for id and records the send as pending. newKey replaces any
+// entry with a freshly minted key.
+func (j *Journal) Acquire(id string, newKey bool) (Lease, error) {
+	path, err := j.path(id)
+	if err != nil {
+		return Lease{}, err
+	}
+	now := j.now().UTC()
+	if newKey {
+		return j.mint(id, path, now, true)
+	}
+	e, err := read(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return j.mint(id, path, now, false)
+	case errors.Is(err, errCorrupt):
+		return Lease{}, &NeedsNewKeyError{Corrupt: true}
+	case err != nil:
+		return Lease{}, err
+	}
+	e.settle()
+	if e.Starter && !e.ExposedAt.IsZero() {
+		return Lease{}, &NeedsNewKeyError{Key: e.Key, Delivered: !e.DeliveredAt.IsZero(), Starter: true, Output: e.Output, FirstSentAt: e.ExposedAt}
+	}
+	if !e.ExposedAt.IsZero() && now.Sub(e.ExposedAt) >= ReuseWindow {
+		return Lease{}, &NeedsNewKeyError{Key: e.Key, Delivered: !e.DeliveredAt.IsZero(), Output: e.Output, FirstSentAt: e.ExposedAt}
+	}
+	e.PendingAt, e.TouchedAt = now, now
+	if err := write(path, e, true); err != nil {
+		return Lease{}, err
+	}
+	return Lease{Key: e.Key, Reused: true, Exposed: !e.ExposedAt.IsZero()}, nil
+}
+
+// mint writes a new entry. Without replace it creates the entry only if none exists, so two
+// runs that start together share the first one's key.
+func (j *Journal) mint(id, path string, now time.Time, replace bool) (Lease, error) {
+	e := entry{Key: NewKey(), PendingAt: now, TouchedAt: now}
+	err := write(path, e, replace)
+	if !replace && errors.Is(err, fs.ErrExist) {
+		return j.Acquire(id, false)
+	}
+	if err != nil {
+		return Lease{}, err
+	}
+	return Lease{Key: e.Key}, nil
+}
+
+// Outcome records how the pending send ended. maybeAdmitted is false only when the API
+// answered with a refusal that comes before admission.
+func (j *Journal) Outcome(id string, maybeAdmitted bool) error {
+	return j.update(id, func(e *entry) {
+		if maybeAdmitted {
+			e.settle()
+		}
+		e.PendingAt = time.Time{}
+	})
+}
+
+// Delivered records that the signed file was written to output. starter says the API
+// answered for a starter workspace, which bills every request.
+func (j *Journal) Delivered(id, output string, starter bool) error {
+	return j.update(id, func(e *entry) {
+		e.settle()
+		e.DeliveredAt, e.Output, e.Starter = j.now().UTC(), output, starter
+	})
+}
+
+// MarkStarter records that id's key belongs to a starter workspace, which bills every
+// admitted request, after a send that may have been admitted.
+// ApprovedFor is how long a remembered "approved" answer counts. An approved organization never
+// returns to the starter tier, so this only bounds how long a stale file is trusted.
+const ApprovedFor = 24 * time.Hour
+
+// Approved says usage answered "approved" for this id (origin and key ID) within ApprovedFor.
+// "trial" is never remembered, so an organization approved since then works at once.
+func (j *Journal) Approved(id string) bool {
+	path, err := j.path(id)
+	if err != nil {
+		return false
+	}
+	path = strings.TrimSuffix(path, ".json") + ".approved"
+	if fi, err := os.Lstat(path); err != nil || !fi.Mode().IsRegular() {
+		return false
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	at, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(string(raw)))
+	if err != nil {
+		return false
+	}
+	age := j.now().Sub(at)
+	return age >= 0 && age < ApprovedFor
+}
+
+// MarkApproved remembers an "approved" usage answer for this id.
+func (j *Journal) MarkApproved(id string) error {
+	path, err := j.path(id)
+	if err != nil {
+		return err
+	}
+	// The time is the content, written to a new temporary file and renamed into place, so
+	// nothing is ever written through a path that could be a planted symlink.
+	path = strings.TrimSuffix(path, ".json") + ".approved"
+	tmp, err := os.CreateTemp(j.dir, ".approved-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	_, err = tmp.WriteString(j.now().UTC().Format(time.RFC3339Nano))
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}
+
+func (j *Journal) MarkStarter(id string) error {
+	return j.update(id, func(e *entry) {
+		e.settle()
+		e.Starter = true
+	})
+}
+
+func (j *Journal) update(id string, change func(*entry)) error {
+	path, err := j.path(id)
+	if err != nil {
+		return err
+	}
+	e, err := read(path)
+	if err != nil {
+		return err
+	}
+	change(&e)
+	e.TouchedAt = j.now().UTC()
+	return write(path, e, true)
+}
+
+func (j *Journal) path(id string) (string, error) {
+	if id == "" || strings.ContainsFunc(id, func(r rune) bool {
+		return !(r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r == '-' || r == '_')
+	}) {
+		return "", fmt.Errorf("journal: invalid id %q", id)
+	}
+	return filepath.Join(j.dir, id+".json"), nil
+}
+
+var errCorrupt = errors.New("journal: unreadable entry")
+
+func read(path string) (entry, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return entry{}, err
+	}
+	var e entry
+	if err := json.Unmarshal(raw, &e); err != nil || e.Key == "" {
+		return entry{}, errCorrupt
+	}
+	return e, nil
+}
+
+// write puts e at path through a synced temporary file. With replace it renames over any
+// entry; without, it links and fails with fs.ErrExist when an entry is already there.
+func write(path string, e entry, replace bool) error {
+	raw, _ := json.Marshal(e)
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".entry-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(raw); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if replace {
+		err = os.Rename(tmp.Name(), path)
+	} else {
+		err = os.Link(tmp.Name(), path)
+	}
+	if err != nil {
+		return err
+	}
+	if d, err := os.Open(dir); err == nil {
+		d.Sync()
+		d.Close()
+	}
+	return nil
+}
+
+// NewKey returns a random UUID v4, which the API accepts as an Idempotency-Key.
+func NewKey() string {
+	var b [16]byte
+	rand.Read(b[:])
+	b[6] = b[6]&0x0f | 0x40
+	b[8] = b[8]&0x3f | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}

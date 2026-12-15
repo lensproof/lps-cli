@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      # gofmt, vet, staticcheck, govulncheck, race tests with the built-binary e2e, build.
+      # The format drift test skips here: it needs LPS_BACKEND_FORMATS, the server registry.
+      - run: scripts/check.sh
+
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The release tarball for the version in .trivy-version, checked against the SHA-256
+      # pinned here. Bump both together.
+      - name: Install Trivy
+        env:
+          TRIVY_SHA256: c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
+        run: |
+          v="$(tr -d '[:space:]' < .trivy-version)"
+          case "$v" in v[0-9]*.[0-9]*.[0-9]*) ;; *) echo "bad .trivy-version: $v" >&2; exit 1 ;; esac
+          tarball="trivy_${v#v}_Linux-64bit.tar.gz"
+          curl -sfLo "$RUNNER_TEMP/$tarball" "https://github.com/aquasecurity/trivy/releases/download/$v/$tarball"
+          echo "$TRIVY_SHA256  $RUNNER_TEMP/$tarball" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$tarball" -C "$RUNNER_TEMP" trivy
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - run: scripts/scan.sh
