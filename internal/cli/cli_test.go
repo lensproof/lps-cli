@@ -1134,3 +1134,28 @@ func countPath(rs []got, path string) int {
 	}
 	return n
 }
+
+func TestUnusableIdentityKeyStopsWithoutRetry(t *testing.T) {
+	// A 409 by code, not status: idempotency_key_in_use is also a 409 and does retry.
+	api := newAPI(t, reply{status: 409, code: "identity_key_unusable"}, reply{body: signedJPEG})
+	h := newHarness(t, api)
+	in := h.file("photo.jpg", jpeg)
+	if code := h.run("sign", in, "--json"); code != 4 || errCode(h.json()) != "identity_key_unusable" {
+		t.Fatalf("exit %d %v", code, h.json())
+	}
+	if n := countPath(api.requests(), "/v1/sign"); n != 1 {
+		t.Fatalf("%d sign requests, want 1 (no retry)", n)
+	}
+	// The refusal was released, so a rerun after the admin fixes the key sends the same key.
+	if code := h.run("sign", in, "--json"); code != 0 || h.json()["idempotencyKeyReused"] != true {
+		t.Fatalf("rerun: exit %d %v", code, h.json())
+	}
+}
+
+func TestIdentitySignerOutageRetries(t *testing.T) {
+	api := newAPI(t, reply{status: 502, code: "identity_signer_unreachable"}, approvedUsage, reply{body: signedJPEG})
+	h := newHarness(t, api)
+	if code := h.run("sign", h.file("photo.jpg", jpeg), "--json"); code != 0 || countPath(api.requests(), "/v1/sign") != 2 {
+		t.Fatalf("exit %d, %d sign requests: %v", code, countPath(api.requests(), "/v1/sign"), h.json())
+	}
+}

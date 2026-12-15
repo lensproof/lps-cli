@@ -53,3 +53,4 @@ Branch on `error.code`. Full guide: `lps help troubleshooting`.
 - `needs_new_key`, `idempotency_key_used`, `idempotency_replay_limit`: exit 7. Ask the person before `--new-key`; it bills again.
 - `idempotency_key_not_honored`: exit 7. A starter workspace ignores `--idempotency-key <key>`; ask the person before signing without it, because that spends a starter signature.
 - `unrecognized_file`, `file_too_large`: exit 5. Check `lps formats --json`.
+- `identity_key_unusable`, `identity_certificate_expired`: exit 4. Stop the whole batch and tell the person; an organization admin must fix the identity before any file can sign.

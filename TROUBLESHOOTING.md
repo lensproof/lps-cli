@@ -120,6 +120,16 @@ another starter signature".
 The organization cannot sign right now. An organization admin can see why in the developer
 console. `lps usage` shows where the organization stands.
 
+### `identity_key_unusable`, `identity_certificate_expired` (exit 4)
+
+The organization signs with its own identity, and that identity cannot be used. For
+`identity_key_unusable`, the signing key in the organization's AWS account is disabled,
+scheduled for deletion, missing, or no longer allowed; the request was not charged. Every
+signature for the organization fails the same way, so stop a batch rather than retrying. An
+organization admin re-enables or replaces the key (or renews the certificate), then the same
+command works. A brief AWS outage is different: it answers `identity_signer_unreachable`
+(exit 6), and a rerun later is right.
+
 ### `unrecognized_file`, `file_too_large` (exit 5)
 
 The file is not a type the API accepts, or it is too big. `lps formats` lists the types and

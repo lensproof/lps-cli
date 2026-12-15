@@ -752,6 +752,13 @@ func classify(code string, status int) (int, string) {
 		return exitAccount, "The starter signatures are used up. Ask for API access in the developer console, " + consoleURL + "."
 	case "billing_hold", "credit_limit_reached", "customer_paused":
 		return exitAccount, "An organization admin can see why in the developer console, " + consoleURL + "."
+	case "identity_key_unusable":
+		// Matched on the code: /v1/sign also answers 409 idempotency_key_in_use, which retries.
+		return exitAccount, "The organization's identity signing key in its AWS account is disabled, scheduled for deletion, missing, or not allowed. Every signature fails until an organization admin re-enables or replaces it. This request was not charged; stop the batch."
+	case "identity_signer_unreachable":
+		return exitTryLater, "The organization's identity signer in AWS did not answer. Run the same command again later; it sends the same Idempotency-Key."
+	case "identity_certificate_expired":
+		return exitAccount, "The organization's identity certificate has expired. Every signature fails until an organization admin renews it. Stop the batch."
 	case "idempotency_key_used":
 		return exitNeedsNewKey, "This key's one free replay is spent. Signing the file again is a new, billed signature: add --new-key only if you mean that."
 	case "idempotency_replay_limit":
