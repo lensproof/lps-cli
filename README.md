@@ -6,13 +6,29 @@ run shell commands. It has no dependencies outside the Go standard library.
 
 ## Install
 
-With Go 1.27 or later:
+With Homebrew on macOS or Linux:
+
+```sh
+brew install lensproof/tap/lps
+```
+
+Or download the archive for your system from the [releases](https://github.com/lensproof/lps-cli/releases),
+then check it before you run it:
+
+```sh
+shasum -a 256 -c checksums.txt --ignore-missing
+gh attestation verify lps_*.tar.gz --repo lensproof/lps-cli
+```
+
+Or build it with Go 1.27 or later:
 
 ```sh
 go install github.com/lensproof/lps-cli/cmd/lps@latest
 ```
 
-Release binaries with checksums and a Homebrew tap come with the first release.
+`lps --version` prints the version. There is no Windows build yet. The release binaries are
+reproducible: `scripts/release-build.sh vX.Y.Z` on the tagged commit, with the Go version in
+`go.mod`, gives the hashes in the release's `binaries.sha256`.
 
 ## Use
 
