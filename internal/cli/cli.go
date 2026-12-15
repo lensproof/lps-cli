@@ -28,6 +28,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -40,7 +41,33 @@ import (
 )
 
 // Version is set at build time with -ldflags "-X github.com/lensproof/lps-cli/internal/cli.Version=v0.1.0".
+// It must stay a constant-initialized string, or -X cannot set it. Read it through version().
 var Version = "dev"
+
+// version is what lps reports. A go install build has no -X, so the module version Go records in
+// the binary stands in.
+func version() string {
+	return resolveVersion(Version, mainModuleVersion())
+}
+
+func mainModuleVersion() string {
+	if info, ok := debug.ReadBuildInfo(); ok {
+		return info.Main.Version
+	}
+	return ""
+}
+
+// resolveVersion keeps an -X value, else takes a real module version such as v0.1.0 (or a
+// pseudo-version from go install @main). "(devel)" is what a source-tree build records.
+func resolveVersion(ldflag, module string) string {
+	if ldflag != "dev" {
+		return ldflag
+	}
+	if strings.HasPrefix(module, "v") {
+		return module
+	}
+	return ldflag
+}
 
 const (
 	defaultOrigin  = "https://sign-api.lensproof.app"
@@ -196,10 +223,10 @@ func Run(ctx context.Context, args []string, env Env) int {
 	}
 	if args[0] == "--version" || args[0] == "version" {
 		if wantsJSON(args) {
-			writeJSON(stdout, map[string]any{"ok": true, "command": "version", "version": Version})
+			writeJSON(stdout, map[string]any{"ok": true, "command": "version", "version": version()})
 			return exitOK
 		}
-		fmt.Fprintf(stdout, "lps %s\n", Version)
+		fmt.Fprintf(stdout, "lps %s\n", version())
 		return exitOK
 	}
 	spec, ok := commands[args[0]]
@@ -619,7 +646,7 @@ func (c *cmd) clientWith(origin, key string) *api.Client {
 	return &api.Client{
 		Origin:    origin,
 		Auth:      key,
-		UserAgent: "lens-proof-sign-cli/" + Version,
+		UserAgent: "lens-proof-sign-cli/" + version(),
 		Sleep:     c.env.Sleep,
 		Notify:    c.note,
 		Progress:  c.progress(),

@@ -171,11 +171,11 @@ func TestVersionJSON(t *testing.T) {
 		if code := h.run(args...); code != exitOK {
 			t.Fatalf("%v: exit %d", args, code)
 		}
-		if m := h.json(); m["ok"] != true || m["command"] != "version" || m["version"] != Version {
+		if m := h.json(); m["ok"] != true || m["command"] != "version" || m["version"] != version() {
 			t.Fatalf("%v: json = %v", args, m)
 		}
 	}
-	if code := h.run("--version"); code != exitOK || h.stdout.String() != "lps "+Version+"\n" {
+	if code := h.run("--version"); code != exitOK || h.stdout.String() != "lps "+version()+"\n" {
 		t.Fatalf("plain: %q", h.stdout.String())
 	}
 }
@@ -189,6 +189,20 @@ func TestHelpIsTextOnlyAndSaysSo(t *testing.T) {
 	for _, args := range [][]string{{"help", "--json"}, {"sign", "--help", "--json"}} {
 		if code := h.run(args...); code != exitOK || strings.HasPrefix(strings.TrimSpace(h.stdout.String()), "{") {
 			t.Fatalf("%v: exit %d, %q", args, code, h.stdout.String())
+		}
+	}
+}
+
+func TestResolveVersion(t *testing.T) {
+	for _, c := range []struct{ ldflag, module, want string }{
+		{"v0.1.0", "v0.0.9", "v0.1.0"}, // the release build's -X wins
+		{"dev", "v0.1.0", "v0.1.0"},    // go install ...@v0.1.0
+		{"dev", "v0.1.1-0.20261215000000-abcdef123456", "v0.1.1-0.20261215000000-abcdef123456"}, // go install ...@main
+		{"dev", "(devel)", "dev"}, // go build in the source tree
+		{"dev", "", "dev"},        // no build info
+	} {
+		if got := resolveVersion(c.ldflag, c.module); got != c.want {
+			t.Errorf("resolveVersion(%q, %q) = %q, want %q", c.ldflag, c.module, got, c.want)
 		}
 	}
 }
