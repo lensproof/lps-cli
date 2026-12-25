@@ -24,10 +24,10 @@ report "commits without the GitHub noreply address" \
 # are read on their own, so a bullet is not taken for a removed line.
 added="$(printf '%s\n' "$messages"; printf '%s\n' "$patches" | grep -E '^\+' | grep -vE '^\+\+\+ ' || true)"
 report "a private key in the new commits" \
-  "$(printf '%s\n' "$added" | grep -nE '^\+?-----BEGIN [A-Z ]*PRIVATE KEY-----' || true)"
+  "$(printf '%s\n' "$added" | grep -nE -- '-----BEGIN [A-Z ]*PRIVATE KEY-----' || true)"
 # The patterns name no person, since this file is public too.
 report "a home folder path, an organization id or an API key in the new commits" \
-  "$(printf '%s\n' "$added" | grep -nE '/(Users|home)/[A-Za-z0-9._-]+/|org_01[0-9A-HJKMNP-TV-Z]{24}|lps_(live|test)_[A-Za-z0-9]{8,}_[A-Za-z0-9]{20,}' || true)"
+  "$(printf '%s\n' "$added" | grep -nE '/(Users|home)/[A-Za-z0-9._-]+/|org_01[0-9A-HJKMNP-TV-Z]{24}|lps_(live|test)_[A-Za-z0-9]{8,}_[A-Za-z0-9_-]{20,}' || true)"
 report "an email address in the new commits" \
   "$(printf '%s\n' "$added" | grep -oE '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}' | grep -vE '@users\.noreply\.github\.com$|^noreply@anthropic\.com$|@lensproof\.app$|@example\.(com|org)$' | sort -u || true)"
 

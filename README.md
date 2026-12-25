@@ -106,7 +106,7 @@ lps records save --org <id> --timeout 1h   # --org for records made before the k
 lps trace found.jpg --remote               # also compares the saved records
 ```
 
-The organization id is in the command that the console gives you when it checks your key. Saving
+The developer console shows the organization id under Saved records, in the Sealing key card. Saving
 takes one request for each copy, and the API takes 300 a minute, so give a large save a longer
 `--timeout`. When the API refuses one photo, `lps` names it and goes on with the rest.
 
