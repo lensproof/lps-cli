@@ -55,6 +55,9 @@ type fakeAPI struct {
 	replies []reply
 	got     []got
 	srv     *httptest.Server
+	before  func()
+	// answer, when set, replies from what was asked, in place of replies.
+	answer func(got) reply
 }
 
 func newAPI(t *testing.T, replies ...reply) *fakeAPI {
@@ -68,7 +71,15 @@ func newAPI(t *testing.T, replies ...reply) *fakeAPI {
 			rp, f.replies = f.replies[0], f.replies[1:]
 		}
 		n := len(f.got)
+		if f.answer != nil {
+			rp = f.answer(f.got[n-1])
+		}
+		before := f.before
+		f.before = nil
 		f.mu.Unlock()
+		if before != nil {
+			before()
+		}
 		time.Sleep(rp.delay)
 		if rp.hangUp {
 			c, _, _ := w.(http.Hijacker).Hijack()

@@ -84,7 +84,10 @@ service is busy. Run the **same command** again, unchanged, after the time it gi
 approved organization this is free: lps keeps the request's Idempotency-Key for 23 hours, so
 a rerun replays the first signature instead of billing a new one.
 
-If you run it from a different computer or a fresh container, add the
+There is one exception. If the command had `--new-key` or `--new-copy`, leave that flag out of the
+rerun. With it, the rerun makes a new key, which is a new, billed request.
+
+If you run `lps sign` from a different computer or a fresh container, add the
 `--idempotency-key <key>` that the failed run printed. With your own key, lps first asks
 `/v1/usage` which kind of workspace this is. A starter workspace ignores the key and bills every
 request, so there lps refuses the key and sends nothing.
@@ -110,7 +113,8 @@ one starter signature.
 ### `needs_new_key`, `idempotency_key_used`, `idempotency_replay_limit` (exit 7)
 
 Signing this file again would be a new, billed signature. Add `--new-key` only if you mean
-to sign it again and pay for it. `idempotency_replay_limit` clears at 00:00 UTC.
+to sign it again and pay for it. For `lps copy` the flag is `--new-copy`.
+`idempotency_replay_limit` clears at 00:00 UTC.
 
 A starter workspace bills every request, reruns included, so exit 7 there means "this uses
 another starter signature".
@@ -137,14 +141,26 @@ size limits. lps decides the type from the file's contents, not its name.
 
 ### `output_exists` (exit 5)
 
-The signed copy would replace a file. Pick another path with `-o`, or add `--force`.
+The output would replace a file. Pick another path with `-o`. `lps sign` and `lps validate` also
+take `--force` to replace it. `lps copy` and `lps records` never replace a file.
+
+### `output_write_failed` (exit 1)
+
+The API made the file, and lps could not write it. The disk may be full, or the file name too long.
+For `lps sign` and `lps copy` the request may be billed. Fix the problem, then run the same command
+again, without `--new-key` or `--new-copy`. For an approved organization that is a free replay, and
+there is only one, so fix the problem first. A starter workspace bills every request, so there lps
+stops with exit 7.
+
+lps checks the folder before it sends anything, but not the length of the name. If the photo or
+document has a very long name, pick a short output name with `-o`.
 
 ### `journal_unavailable` (exit 2)
 
 The CLI cannot keep this file's Idempotency-Key on disk, so it sends nothing. Without that
 record, a rerun could not reuse the key and might be billed again. Set `LPS_STATE_DIR` to an
 absolute path of a folder this user can write and no other user can (a shared folder such as
-`/tmp` is refused), or pass `--idempotency-key` with a UUID you keep
+`/tmp` is refused). For `lps sign` you can also pass `--idempotency-key` with a UUID you keep
 and reuse on reruns.
 
 ### `output_dir_missing` (exit 2)
@@ -159,6 +175,152 @@ redirected, `lps sign` prints the bare path on stdout, so `out=$(lps sign photo.
 Without `-o`, the file goes in `LPS_OUTPUT_DIR` if it is set,
 otherwise next to the input, named `YYYY-MM-DD_<name>-signed.<ext>`.
 
+## Marked copies
+
+`lps copy` is billed like a signature, so the sections above about exit 6 and exit 7 apply to it too.
+
+### `copy_exists` (exit 7)
+
+This photo already has a copy for this label, or the same command already made one. Nothing was sent.
+Use the copy it names. Add `--new-copy` only if you want another copy and mean to pay for it.
+
+### `no_records_key` (exit 2)
+
+The command needs your records key file, and neither `--key-file` nor `LPS_RECORDS_KEY` names one.
+Nothing was sent.
+
+- No key file yet: run `lps records key new <file>`. The new file holds your private key. It stays on
+  this computer and lps never sends it. Back it up: without it, nobody can open your sealed records.
+- You have one: set `LPS_RECORDS_KEY` to its path, or pass `--key-file <file>`.
+- `lps copy` can also work without a key. `--plain-record` keeps the record and the label unsealed, in
+  files that only you can read.
+
+### `key_file_shared`, `key_file_unreadable` (exit 5)
+
+`key_file_shared` means that other users on this computer can read or change the key file. Run
+`chmod 600` on it. `key_file_unreadable` means that the file is missing, or is not a records key.
+Check the path in `--key-file` or `LPS_RECORDS_KEY`. The key file is not your API key.
+
+### `unsupported_photo_type`, `photo_size_unsupported`, `photo_type_unsupported` (exit 5)
+
+`lps copy` and `lps trace` take a JPEG or a PNG up to 10 MB. Each side must be 256 to 30,000 pixels,
+with at most 50 million pixels in all. The picture must be a still one, with 8 bits for each color,
+in RGB or grayscale. Export it again in that form. lps checks the type and the file size before it
+sends anything. The API checks the rest.
+
+### `photo_not_markable`, `copy_too_large`, `location_not_removable` (exit 5)
+
+The API could not make a copy of this photo. Only a copy that comes back is billed, but the request
+can still use a starter signature or count toward your limits.
+
+- `photo_not_markable`: no mark was both hidden and readable, for example in a blank photo. Try once
+  more, because each copy gets a new mark. Then use another photo.
+- `copy_too_large`: the marked copy would be over 20 MB. Use a smaller photo.
+- `location_not_removable`: the photo's own Content Credentials may show where it was taken, or show
+  the photo without a mark, in a part that cannot be removed. Use a version without that part.
+
+### `photo_busy` (exit 6)
+
+Another `lps copy` of the same photo is running, and this one waited for it until `--timeout`. Nothing
+was sent. Run it again when the other one has finished.
+
+### `photo_key_conflict` (exit 5)
+
+The record in `--photo-key-from` holds another key than the one this photo already has. Nothing was
+sent. Leave out `--photo-key-from`.
+
+### `record_write_failed` (exit 1)
+
+The API made the copy, and lps could not keep its trace record. A copy without a record can never be
+traced, so lps did not write the copy either. It may be billed. Fix the records folder, then run the
+same command again, without `--new-copy`.
+
+### `records_folder_unusable` (exit 5)
+
+lps cannot read or write the folder that holds the trace records, or a file in it is damaged. The
+message names it. `LPS_RECORDS_DIR` must be an absolute path of a folder that you can write to.
+
+## Tracing
+
+Tracing is never billed.
+
+### Exit 11: a lead
+
+Only the public mark was read, and anyone can forge that mark. The lead is unconfirmed. It is not
+evidence against anyone.
+
+### Exit 12: no mark was found
+
+The picture can still be one of your copies. A mark can be lost when a picture is cropped, edited, or
+made small. Before you stop looking:
+
+- Find a larger or less edited version of the picture.
+- Look at what was compared. lps says how many copies it checked, how many records it could not open
+  (`recordsNotOpened`), and how many were made with another fingerprint model
+  (`recordsSkippedForModel`).
+- Add `--remote` if copies were made on another computer and saved with Lens Proof.
+
+### `record_not_found` (exit 5)
+
+There is no trace record to work with. `lps trace` found none to compare with, or `lps records delete`
+found none for that photo id. Run `lps records list`. Records are kept for each computer and user, and
+`LPS_RECORDS_DIR` can name another folder. A copy made elsewhere needs its record from there, or
+`--remote`.
+
+### `record_other_key`, `record_does_not_open`, `record_unreadable` (exit 5)
+
+`record_other_key` means that the record is sealed to another records key. Pass that key file with
+`--key-file`. Older records open only with the key they were sealed to, so keep every key file.
+`record_does_not_open` means that the key is wrong or the record was changed.
+`record_unreadable` means that the file is not a record, or a part of it is missing.
+
+## Saved records
+
+Saving, listing, reading and deleting records is never billed.
+
+### `skipped` in the answer of `lps records save` (exit 5)
+
+The API refused these photos, and lps went on with the rest. Each one is named with its code. The
+ones under `photos` are saved. A photo in both lists is saved in part. The error is the last refusal.
+
+- `sealing_key_changed`: the record is sealed to a key that is not your organization's current
+  key. It cannot be saved. Keep it and its key file: it still traces on this computer.
+- `photo_not_found`: a copy arrived, and its photo is not saved. The photo's part of the record is
+  missing here, or somebody deleted the saved photo during the run. Run the command again to see
+  which.
+- `file_too_large`: the record is over the API's limit.
+
+### `invalid_record_request` (exit 5)
+
+The API did not accept the record. The usual cause is a wrong `--org`. It must be the id of the
+organization that your API key belongs to. The console shows it in the command for the key check.
+
+### `storage_not_enabled` (exit 5)
+
+Your organization does not keep records with Lens Proof. An organization admin can turn storage on in
+the developer console. Your records on this computer still trace.
+
+### `record_limit_reached` (exit 5)
+
+Your organization has saved as much as it can keep. Delete saved photos that you no longer need with
+`lps records delete <photoId> --remote`, or contact Lens Proof.
+
+### `photo_not_found` from `--remote` (exit 5)
+
+No photo with that id is saved. `lps records list --remote` shows the saved ids. A record made with
+the id `local` has another id there. `lps records save` prints both.
+
+### A large save stops with exit 6
+
+Each copy is one request, and the API takes 300 a minute. The default `--timeout` of 5 minutes is too
+short for many copies. What was saved stays saved. Run it again with more time, such as
+`lps records save --timeout 1h`.
+
+### `confirmation_needed` (exit 2)
+
+`lps records delete` cannot be undone, so it asks first. It cannot ask with `--json` or without a
+terminal. Nothing was deleted. Add `--yes` if you mean it.
+
 ## Validating
 
 ### `signingCredential.untrusted` in the failure codes
@@ -166,7 +328,7 @@ otherwise next to the input, named `YYYY-MM-DD_<name>-signed.<ext>`.
 Expected for a file signed by a starter workspace: starter signatures use a test certificate
 that is not publicly trusted.
 
-### Exit 9: no Content Credentials
+### Exit 9: no Content Credentials (`no_credentials`)
 
 The file has no C2PA manifest. It may never have been signed, or something removed the
 credentials when it re-saved the file.
@@ -195,7 +357,41 @@ certificates needs its root certificate in the system trust store.
 The API never redirects, so a redirect means `LPS_API_ORIGIN` is wrong or something in
 between is answering. Unset `LPS_API_ORIGIN` to use the default.
 
+## Every other code
+
+| Code | Exit | What to do |
+| --- | --- | --- |
+| `usage`, `unknown_command` | 2 | The command or a flag is wrong. The message says which. Nothing was sent. |
+| `invalid_origin` | 2 | `LPS_API_ORIGIN` is not an https origin. Fix it or unset it. |
+| `no_key_entered` | 2 | `lps login` got no key. Run it again. |
+| `customer_paused` | 4 | API access is not open for your organization. Contact Lens Proof. |
+| `input_unreadable` | 5 | The file is missing, is not a regular file, or you cannot read it. |
+| `output_unwritable` | 5 | The output folder is missing, or you cannot write to it. Nothing was sent. |
+| `output_is_input` | 5 | The output path is the input file. Pick another path with `-o`. |
+| `unreadable_file` | 5 | The file is damaged, incomplete, or built in a way that the API cannot read. Export it again. |
+| `ai_disclosure_required` | 5 | Your API key needs an AI source. Add `--ai-source`. |
+| `ai_disclosure_locked` | 5 | Your API key sets the AI values itself. Leave out `--ai-source` and `--ai-oversight`. |
+| `invalid_ai_disclosure`, `invalid_idempotency_key` | 5 | The API did not accept the value of a flag. Check `lps help sign`. |
+| `manifest_unreadable` | 5 | The file's Content Credentials are damaged, or in a form that the validator cannot read. |
+| `remote_manifest_not_fetched` | 5 | The Content Credentials are stored elsewhere, and the API does not fetch them. |
+| `report_too_large` | 5 | The validation report is over 16 MB. |
+| `not_found` | 5 | This API host does not have that route. Check `LPS_API_ORIGIN`. |
+| `rate_limited_per_minute`, `rate_limited_per_day`, `trial_daily_cap` | 6 | A limit was reached. Wait for the time it gives. |
+| `idempotency_key_in_use` | 6 | An earlier request with this key is still running. Wait for the time it gives. |
+| `server_busy`, `service_unavailable`, `signing_failed`, `validation_failed`, `validation_timeout` | 6 | The API could not finish the request. Run the command again later. |
+| `unexpected_response` | 6 | The API answered, but not with something lps can use. Check `LPS_API_ORIGIN`, then run it again. |
+| `deadline_exceeded` | 6 | `--timeout` ran out first. Pass a longer one. |
+| `interrupted` | 6 | You stopped the command before the API answered. The request may still be billed. |
+| `internal_error` | 1 or 6 | Exit 1 is a fault in lps. Exit 6 is a fault in the API, so try again later. |
+| `no_error_body` | 5 or 6 | The answer had no error code, so something other than the Sign API may have sent it. |
+| `journal_error` | 1 | lps could not read or write its Idempotency-Key file. Nothing was sent. Check `LPS_STATE_DIR`. |
+| `unsupported_request`, `origin_not_allowed`, `method_not_allowed`, `unsupported_media_type`, `type_mismatch`, `invalid_photo_key`, `invalid_regions_header`, `invalid_form`, `invalid_copies` | 5 | lps should not cause these. Check `LPS_API_ORIGIN` and update lps. If it still happens, report it. |
+
+An exit 6 code from `lps sign` or `lps copy` comes with exit 7 when lps knows that the key belongs to
+a starter workspace. A rerun there can spend another starter signature.
+
 ## Reporting a problem
 
 Send `lps --version`, the command, the exit code, `error.code`, and the `requestId` from the
-error. Never send the API key: lps prints it as `[redacted]` if it ever appears.
+error. Never send the API key: lps prints it as `[redacted]` if it ever appears. Never send your
+records key file or an unsealed trace record.

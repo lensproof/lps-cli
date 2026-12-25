@@ -26,7 +26,7 @@ jobs:
         with:
           go-version-file: go.mod
       # gofmt, vet, staticcheck, govulncheck, race tests with the built-binary e2e, build.
-      # The format drift test skips here: it needs LPS_BACKEND_FORMATS, the server registry.
+      # The drift tests skip here: they need LPS_BACKEND_FORMATS and LPS_BACKEND_SEALING, the server's own code.
       - run: scripts/check.sh
 
   scan:

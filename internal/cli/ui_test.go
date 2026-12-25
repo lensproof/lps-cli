@@ -75,7 +75,10 @@ func TestSlowRequestShowsAStatusLineThenClearsIt(t *testing.T) {
 }
 
 func TestFastRequestDoesNotFlicker(t *testing.T) {
-	// 150ms is past the first 80ms frame and under the 250ms delay before the line shows.
+	// The request outlasts a frame but not showAfter. showAfter is raised far past it, because a
+	// slow runner can stretch a short request beyond the real 250ms.
+	defer func(d time.Duration) { showAfter = d }(showAfter)
+	showAfter = time.Hour
 	api := newAPI(t, reply{body: signedJPEG, delay: 150 * time.Millisecond})
 	h := newHarness(t, api)
 	h.tty = true

@@ -1,0 +1,907 @@
+package cli
+
+// Ways lps trace can hurt a user:
+//   - A lead or a none is taken for a match: it exits 0, or a lead is not called unconfirmed.
+//   - It sends the reference picture of a photo that does not look like the one found, or more
+//     than five of them, or not the five that look most like it.
+//   - It misses a copy: one kept under another id or unsealed, one past the first 1,000, or a
+//     match hidden behind an earlier lead.
+//   - It prints a photo key, the private key, or the name of a copy that did not match.
+//   - The label, which names a person, leaves the computer, or is not shown when it is here.
+//   - It says nothing about the records it could not compare, so a none looks complete.
+//   - It sends something before it knows that it can answer.
+//   - It takes an unusable answer for a verdict, or says that a person leaked the picture.
+//   - It stops at the first photo that looks like the picture, so the photo the copy was made
+//     from is never asked about.
+//   - After a lead it reports the lead although a later request failed, which may hide a match.
+//   - It sends a kept reference picture that is not a picture.
+//   - It retries outside the published table, or sends an Idempotency-Key that the routes refuse.
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	hexenc "encoding/hex"
+	"encoding/json"
+	"io"
+	"log"
+	"math"
+	"mime"
+	"mime/multipart"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/lensproof/lps-cli/internal/records"
+)
+
+var found = append(append([]byte{}, jpeg...), "found"...)
+
+// tracer stands in for the three picture routes. The photo found shows the photo whose
+// reference picture is shows, and holds the mark of the copy named matched, or only the public
+// mark of the one named lead.
+type tracer struct {
+	t       *testing.T
+	regions [][]float64
+	shows   []byte
+	// also are more photos the picture looks like, picked when those before them are not sent.
+	also    [][]byte
+	matched string
+	lead    string
+	// marks, when set, answers each trace request in turn in place of matched and lead.
+	marks []string
+	asked int
+}
+
+func formOf(t *testing.T, r got) map[string][][]byte {
+	_, params, err := mime.ParseMediaType(r.header.Get("Content-Type"))
+	if err != nil {
+		t.Errorf("%s: %v", r.path, err)
+		return nil
+	}
+	parts := map[string][][]byte{}
+	for reader := multipart.NewReader(bytes.NewReader(r.body), params["boundary"]); ; {
+		p, err := reader.NextRawPart()
+		if err != nil {
+			return parts
+		}
+		data, _ := io.ReadAll(p)
+		parts[p.FormName()] = append(parts[p.FormName()], data)
+	}
+}
+
+type sentCopies struct {
+	Key   string   `json:"key"`
+	Names []string `json:"names"`
+}
+
+func copiesOf(t *testing.T, r got) sentCopies {
+	var c sentCopies
+	parts := formOf(t, r)["copies"]
+	if len(parts) != 1 || json.Unmarshal(parts[0], &c) != nil {
+		t.Errorf("the copies part is not as the API takes it: %q", parts)
+	}
+	return c
+}
+
+func answered(v any) reply {
+	body, _ := json.Marshal(v)
+	return reply{body: body}
+}
+
+func (tr *tracer) answer(r got) reply {
+	switch r.path {
+	case "/v1/fingerprints":
+		var prints []map[string]any
+		for _, f := range tr.regions {
+			prints = append(prints, map[string]any{"region": map[string]int{"x": 0, "y": 0, "width": 9, "height": 9}, "fingerprint": f})
+		}
+		return answered(map[string]any{"model": "sscd-1", "width": 900, "height": 600, "fingerprints": prints})
+	case "/v1/matches":
+		references := formOf(tr.t, r)["reference"]
+		for _, alike := range append([][]byte{tr.shows}, tr.also...) {
+			for i, reference := range references {
+				if bytes.Equal(reference, alike) {
+					return answered(map[string]any{"matched": true, "bestIndex": i, "score": 0.9, "basis": "visual_match_only", "notice": "Visual only."})
+				}
+			}
+		}
+		return answered(map[string]any{"matched": false, "basis": "visual_match_only", "notice": "Visual only."})
+	case "/v1/traces":
+		names := copiesOf(tr.t, r).Names
+		verdict := "none"
+		if len(tr.marks) > 0 {
+			verdict = tr.marks[min(tr.asked, len(tr.marks)-1)]
+		} else if slices.Contains(names, tr.matched) {
+			verdict = "matched"
+		} else if slices.Contains(names, tr.lead) {
+			verdict = "lead"
+		}
+		tr.asked++
+		out := map[string]any{"verdict": verdict, "notice": "Stub notice."}
+		pick := func(want string) string {
+			if slices.Contains(names, want) {
+				return want
+			}
+			return names[0]
+		}
+		switch verdict {
+		case "matched":
+			out["name"] = pick(tr.matched)
+		case "lead":
+			out["unconfirmedName"] = pick(tr.lead)
+		}
+		return answered(out)
+	}
+	return reply{status: 404, code: "not_found"}
+}
+
+type traceHarness struct {
+	*harness
+	api     *fakeAPI
+	tr      *tracer
+	key     *records.Key
+	store   records.Store
+	suspect string
+	names   []string // every copy name kept
+	keys    []string // every photo key kept
+}
+
+// toward is a fingerprint that scores s against the whole picture found, [1,0,0].
+func toward(s float64) []float64 { return []float64{s, 0, math.Sqrt(1 - s*s)} }
+
+func newTraceHarness(t *testing.T) *traceHarness {
+	api := newAPI(t)
+	h := &traceHarness{harness: newHarness(t, api), api: api, tr: &tracer{t: t, regions: [][]float64{{1, 0, 0}}}}
+	api.answer = h.tr.answer
+	h.vars["LPS_RECORDS_DIR"] = filepath.Join(t.TempDir(), "records")
+	h.store = records.Store{Dir: h.vars["LPS_RECORDS_DIR"]}
+	k, err := records.NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.key = k
+	h.vars["LPS_RECORDS_KEY"] = filepath.Join(h.dir, "records-key.pem")
+	if err := k.WriteNew(h.vars["LPS_RECORDS_KEY"]); err != nil {
+		t.Fatal(err)
+	}
+	h.suspect = h.file("found.jpg", found)
+	return h
+}
+
+// shot is one photo, as the answers of lps copy describe it.
+type shot struct {
+	key, picture []byte
+	print        []float64
+	model        string
+}
+
+func newShot(n byte, print []float64) shot {
+	return shot{key: photoKey(), picture: append(append([]byte{}, jpeg...), 'p', n), print: print, model: "sscd-1"}
+}
+
+func (h *traceHarness) trace(s shot, org string) records.Trace {
+	print, _ := json.Marshal(s.print)
+	t := records.Trace{Version: 1, PhotoID: records.PhotoID(s.key, org), Key: base64.StdEncoding.EncodeToString(s.key), Name: hexenc.EncodeToString(photoKey()),
+		Picture: base64.StdEncoding.EncodeToString(s.picture), FingerprintModel: s.model, Fingerprint: print}
+	h.names, h.keys = append(h.names, t.Name), append(h.keys, t.Key)
+	return t
+}
+
+// keepSealed keeps a trace record sealed to key, with who it is for when label is not empty.
+func (h *traceHarness) keepSealed(key *records.Key, trace records.Trace, org, label string) records.Record {
+	h.t.Helper()
+	r, err := key.Seal(org, trace, true)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	if err := h.store.Add(r); err != nil {
+		h.t.Fatal(err)
+	}
+	if label != "" {
+		l, err := key.SealLabel(r.PhotoID, r.CopyID, label)
+		if err != nil {
+			h.t.Fatal(err)
+		}
+		if err := h.store.AddLabel(l); err != nil {
+			h.t.Fatal(err)
+		}
+	}
+	return r
+}
+
+func (h *traceHarness) sealed(s shot, org, label string) (string, records.Record) {
+	trace := h.trace(s, org)
+	return trace.Name, h.keepSealed(h.key, trace, org, label)
+}
+
+func (h *traceHarness) plain(s shot, org, label string) (string, records.Trace) {
+	h.t.Helper()
+	trace := h.trace(s, org)
+	if err := h.store.AddPlain(trace); err != nil {
+		h.t.Fatal(err)
+	}
+	if label != "" {
+		name, _ := hexenc.DecodeString(trace.Name)
+		if err := h.store.AddPlainLabel(trace.PhotoID, records.CopyID(s.key, name), label); err != nil {
+			h.t.Fatal(err)
+		}
+	}
+	return trace.Name, trace
+}
+
+func (h *traceHarness) expect(exit int, code string, args ...string) map[string]any {
+	h.t.Helper()
+	got := h.run(append([]string{"trace", "--json"}, args...)...)
+	m := h.json()
+	if got != exit || errCode(m) != code {
+		h.t.Fatalf("trace %v: exit %d %q, want %d %q\n%s", args, got, errCode(m), exit, code, h.stdout.String())
+	}
+	if h.stderr.Len() != 0 {
+		h.t.Errorf("trace %v: stderr under --json: %s", args, h.stderr.String())
+	}
+	return m
+}
+
+// noSecrets fails when the output holds a photo key, the private key, or a copy's name other
+// than the one the answer is about.
+func (h *traceHarness) noSecrets(answer string) {
+	h.t.Helper()
+	pem, _ := os.ReadFile(filepath.Join(h.dir, "records-key.pem"))
+	out := h.stdout.String() + h.stderr.String()
+	for _, key := range h.keys {
+		if strings.Contains(out, key) {
+			h.t.Errorf("a photo key was printed:\n%s", out)
+		}
+	}
+	for _, name := range h.names {
+		if name != answer && strings.Contains(out, name) {
+			h.t.Errorf("the name of a copy that did not match was printed:\n%s", out)
+		}
+	}
+	if strings.Contains(out, strings.Split(string(pem), "\n")[1]) {
+		h.t.Errorf("the private key was printed:\n%s", out)
+	}
+}
+
+func (h *traceHarness) paths() []string {
+	var paths []string
+	for _, r := range h.api.requests() {
+		paths = append(paths, r.path)
+	}
+	return paths
+}
+
+func (h *traceHarness) sentTo(path string) []got {
+	var found []got
+	for _, r := range h.api.requests() {
+		if r.path == path {
+			found = append(found, r)
+		}
+	}
+	return found
+}
+
+func (h *traceHarness) nothingOf(words ...string) {
+	h.t.Helper()
+	for _, r := range h.api.requests() {
+		var all strings.Builder
+		r.header.Write(&all)
+		for _, word := range words {
+			if strings.Contains(all.String()+r.path+string(r.body), word) {
+				h.t.Errorf("%q was sent to %s", word, r.path)
+			}
+		}
+	}
+}
+
+func TestTraceNamesTheCopyThatMatched(t *testing.T) {
+	h := newTraceHarness(t)
+	a, b := newShot(1, toward(0.9)), newShot(2, toward(0.2))
+	dana, record := h.sealed(a, "org_01TEST", label)
+	sam, _ := h.sealed(a, "org_01TEST", "Sam Roe")
+	h.sealed(b, "org_01TEST", "Kim Poe")
+	h.tr.shows, h.tr.matched = a.picture, dana
+
+	m := h.expect(exitOK, "", h.suspect)
+	for field, want := range map[string]any{"verdict": "matched", "photoId": record.PhotoID, "copyId": record.CopyID, "name": dana, "label": label,
+		"copiesChecked": float64(2), "recordsSkippedForModel": float64(0), "notice": "Stub notice."} {
+		if m[field] != want {
+			t.Errorf("%s = %v, want %v", field, m[field], want)
+		}
+	}
+	h.noSecrets(dana)
+
+	if got := h.paths(); !slices.Equal(got, []string{"/v1/fingerprints", "/v1/matches", "/v1/traces"}) {
+		t.Fatalf("sent %v", got)
+	}
+	first := h.api.requests()[0]
+	if first.header.Get("X-Lens-Regions") != "include" || first.header.Get("Content-Type") != "image/jpeg" || !bytes.Equal(first.body, found) {
+		t.Errorf("the picture was not sent as the API takes it: %v", first.header)
+	}
+	match := formOf(t, h.api.requests()[1])
+	if len(match["suspect"]) != 1 || !bytes.Equal(match["suspect"][0], found) || len(match["reference"]) != 1 || !bytes.Equal(match["reference"][0], a.picture) {
+		t.Error("matches got other pictures than the one found and the one photo that looks like it")
+	}
+	trace := h.api.requests()[2]
+	parts, copies := formOf(t, trace), copiesOf(t, trace)
+	slices.Sort(copies.Names)
+	want := []string{dana, sam}
+	slices.Sort(want)
+	if !bytes.Equal(parts["suspect"][0], found) || !bytes.Equal(parts["reference"][0], a.picture) || copies.Key != base64.StdEncoding.EncodeToString(a.key) || !slices.Equal(copies.Names, want) {
+		t.Errorf("traces got other than the matched photo and its copies: %v", copies.Names)
+	}
+	for _, r := range h.api.requests() {
+		if r.header.Get("Idempotency-Key") != "" {
+			t.Errorf("%s takes no Idempotency-Key", r.path)
+		}
+	}
+	h.nothingOf("Dana", "Sam Roe", "Kim Poe", record.PhotoID, "found.jpg")
+
+	if code := h.run("trace", h.suspect); code != exitOK {
+		t.Fatal(code, h.stderr.String())
+	}
+	out := h.stdout.String()
+	for _, want := range []string{"Matched", record.CopyID, record.PhotoID, label} {
+		if !strings.Contains(out, want) {
+			t.Errorf("stdout lacks %q: %s", want, out)
+		}
+	}
+	if strings.Contains(out, dana) {
+		t.Error("the name is for a copy without a label:", out)
+	}
+	if said := h.stderr.String(); !strings.Contains(said, "Copies checked: 2") || !strings.Contains(said, "not who shared it") || strings.Contains(strings.ToLower(out+said), "leaked") {
+		t.Errorf("stderr: %s", said)
+	}
+	h.noSecrets(dana)
+}
+
+func TestTraceShowsTheNameWhenThereIsNoLabelHere(t *testing.T) {
+	stranger, _ := records.NewKey()
+	for what, keep := range map[string]func(h *traceHarness, s shot) string{
+		"no label": func(h *traceHarness, s shot) string { name, _ := h.sealed(s, "local", ""); return name },
+		"a label sealed to another key": func(h *traceHarness, s shot) string {
+			name, r := h.sealed(s, "local", "")
+			l, _ := stranger.SealLabel(r.PhotoID, r.CopyID, label)
+			h.store.AddLabel(l)
+			return name
+		},
+	} {
+		h := newTraceHarness(t)
+		a := newShot(1, toward(0.9))
+		name := keep(h, a)
+		h.tr.shows, h.tr.matched = a.picture, name
+		if m := h.expect(exitOK, "", h.suspect); m["label"] != nil || m["name"] != name {
+			t.Errorf("%s: %v", what, m)
+		}
+		if code := h.run("trace", h.suspect); code != exitOK || !strings.Contains(h.stdout.String(), name) {
+			t.Errorf("%s: the copy cannot be told apart: %d %s", what, code, h.stdout.String())
+		}
+	}
+}
+
+func TestTraceNeverTakesALeadForAMatch(t *testing.T) {
+	h := newTraceHarness(t)
+	a := newShot(1, toward(0.9))
+	name, record := h.sealed(a, "local", label)
+	h.sealed(a, "local", "Sam")
+	h.tr.shows, h.tr.lead = a.picture, name
+
+	m := h.expect(11, "", h.suspect)
+	if m["verdict"] != "lead" || m["unconfirmedName"] != name || m["name"] != nil || m["copyId"] != record.CopyID || m["exitCode"] != float64(11) {
+		t.Fatalf("%v", m)
+	}
+	h.noSecrets(name)
+	if code := h.run("trace", h.suspect); code != 11 {
+		t.Fatal(code, h.stderr.String())
+	}
+	out, said := h.stdout.String(), h.stderr.String()
+	if !strings.Contains(out, "unconfirmed") || strings.Contains(out, "Matched") || !strings.Contains(said, "not evidence against anyone") || strings.Contains(strings.ToLower(out+said), "leaked") {
+		t.Fatalf("a lead reads as more than it is:\n%s%s", out, said)
+	}
+	h.noSecrets(name)
+}
+
+func TestTraceNoneHasItsOwnExitCode(t *testing.T) {
+	for what, c := range map[string]struct {
+		score   float64
+		shows   bool
+		paths   int
+		checked float64
+	}{
+		"no mark":                    {score: 0.9, shows: true, paths: 3, checked: 2},
+		"no photo matches":           {score: 0.9, shows: false, paths: 2, checked: 0},
+		"no photo is over the floor": {score: 0.54, shows: true, paths: 1, checked: 0},
+	} {
+		h := newTraceHarness(t)
+		a := newShot(1, toward(c.score))
+		h.sealed(a, "local", label)
+		h.sealed(a, "local", "Sam")
+		if c.shows {
+			h.tr.shows = a.picture
+		}
+		m := h.expect(12, "", h.suspect)
+		if m["verdict"] != "none" || m["copiesChecked"] != c.checked || len(h.api.requests()) != c.paths {
+			t.Errorf("%s: %v, sent %v", what, m, h.paths())
+		}
+		for _, field := range []string{"name", "unconfirmedName", "copyId", "photoId", "label"} {
+			if m[field] != nil {
+				t.Errorf("%s: none names a %s: %v", what, field, m[field])
+			}
+		}
+		h.noSecrets("")
+		if code := h.run("trace", h.suspect); code != 12 || !strings.Contains(h.stdout.String(), "None") || !strings.Contains(h.stderr.String(), "can still be one of your copies") {
+			t.Errorf("%s: %d %s%s", what, code, h.stdout.String(), h.stderr.String())
+		}
+		h.noSecrets("")
+	}
+}
+
+func TestTraceSendsOnlyTheFiveBestPhotosOverTheFloor(t *testing.T) {
+	h := newTraceHarness(t)
+	// A part of the picture found, [0,1,0], is one photo that the whole picture does not show.
+	h.tr.regions = append(h.tr.regions, []float64{0, 1, 0})
+	var shots []shot
+	for i, print := range [][]float64{toward(0.6), toward(0.9), toward(0.55), toward(0.7), toward(0.549), toward(0.58), toward(0.8),
+		{0, 0.99, math.Sqrt(1 - 0.99*0.99)}} {
+		s := newShot(byte(i), print)
+		h.sealed(s, "local", "")
+		shots = append(shots, s)
+	}
+	h.tr.shows = shots[6].picture // the third best
+	m := h.expect(12, "", h.suspect)
+	if m["copiesChecked"] != float64(1) {
+		t.Fatalf("%v", m)
+	}
+	references := formOf(t, h.sentTo("/v1/matches")[0])["reference"]
+	best := []int{7, 1, 6, 3, 0}
+	if len(references) != len(best) {
+		t.Fatalf("sent %d references", len(references))
+	}
+	for i, n := range best {
+		if !bytes.Equal(references[i], shots[n].picture) {
+			t.Errorf("reference %d is not photo %d, scoring best first", i, n)
+		}
+	}
+	// No mark in the third best, so the rest of the five are asked about, and no sixth joins them.
+	if again := h.sentTo("/v1/matches"); len(again) != 2 || !slices.EqualFunc(formOf(t, again[1])["reference"], [][]byte{shots[7].picture, shots[1].picture, shots[3].picture, shots[0].picture}, bytes.Equal) {
+		t.Errorf("after no mark, %d match requests", len(again))
+	}
+	trace := h.sentTo("/v1/traces")[0]
+	if !bytes.Equal(formOf(t, trace)["reference"][0], shots[6].picture) || copiesOf(t, trace).Key != base64.StdEncoding.EncodeToString(shots[6].key) {
+		t.Error("traces was not asked about the photo that matched")
+	}
+
+	// 0.55 is worth sending, and anything under it never leaves.
+	h = newTraceHarness(t)
+	at, under := newShot(1, toward(0.55)), newShot(2, toward(0.5499))
+	h.sealed(at, "local", "")
+	h.sealed(under, "local", "")
+	h.expect(12, "", h.suspect)
+	references = formOf(t, h.sentTo("/v1/matches")[0])["reference"]
+	if len(references) != 1 || !bytes.Equal(references[0], at.picture) {
+		t.Fatalf("sent %d references", len(references))
+	}
+	h.nothingOf(string(under.picture), base64.StdEncoding.EncodeToString(under.key))
+}
+
+func TestTraceFindsEveryCopyOfAPhotoHoweverItIsKept(t *testing.T) {
+	a := newShot(1, toward(0.9))
+	for _, target := range []string{"plain", "sealed", "both"} {
+		h := newTraceHarness(t)
+		plainName, plainTrace := h.plain(a, "org_SERVER", "Pat")
+		sealedName, sealedRecord := h.sealed(a, "local", "Sam")
+		// One copy kept both ways, with its label on the sealed one only.
+		_, both := h.plain(a, "org_SERVER", "")
+		bothRecord := h.keepSealed(h.key, both, "local", label)
+		h.tr.shows = a.picture
+		var name, photoID, who string
+		switch target {
+		case "plain":
+			name, photoID, who = plainName, plainTrace.PhotoID, "Pat"
+		case "sealed":
+			name, photoID, who = sealedName, sealedRecord.PhotoID, "Sam"
+		case "both":
+			name, photoID, who = both.Name, bothRecord.PhotoID, label
+		}
+		h.tr.matched = name
+		m := h.expect(exitOK, "", h.suspect)
+		if m["label"] != who || m["photoId"] != photoID || m["copiesChecked"] != float64(3) {
+			t.Errorf("%s: %v", target, m)
+		}
+		if refs := formOf(t, h.sentTo("/v1/matches")[0])["reference"]; len(refs) != 1 {
+			t.Errorf("%s: one photo went out as %d", target, len(refs))
+		}
+		sent := copiesOf(t, h.sentTo("/v1/traces")[0]).Names
+		slices.Sort(sent)
+		want := []string{plainName, sealedName, both.Name}
+		slices.Sort(want)
+		if !slices.Equal(sent, want) {
+			t.Errorf("%s: the API refuses a name sent twice, and needs each once: %v", target, sent)
+		}
+		h.noSecrets(name)
+		h.nothingOf("Pat", "Sam", "Dana")
+	}
+}
+
+// manyCopies keeps n plain copies of one photo, written as the store lays them out: the
+// store's own writes sync each file, which takes too long for a thousand of them.
+func (h *traceHarness) manyCopies(s shot, n int) []string {
+	h.t.Helper()
+	_, first := h.plain(s, "local", "")
+	names := []string{first.Name}
+	for len(names) < n {
+		name := photoKey()
+		id := records.CopyID(s.key, name)
+		data, _ := json.Marshal(records.PlainCopy{Version: 1, PhotoID: first.PhotoID, CopyID: id, Name: hexenc.EncodeToString(name)})
+		if err := os.WriteFile(filepath.Join(h.store.Dir, first.PhotoID, id+".plain.json"), data, 0o600); err != nil {
+			h.t.Fatal(err)
+		}
+		names = append(names, hexenc.EncodeToString(name))
+	}
+	h.names = names
+	return names
+}
+
+func TestTraceAsksAboutEveryCopyAndAMatchBeatsALead(t *testing.T) {
+	h := newTraceHarness(t)
+	a := newShot(1, toward(0.9))
+	all := h.manyCopies(a, 1001)
+	slices.Sort(all)
+	h.tr.shows = a.picture
+	for _, c := range []struct {
+		marks   []string
+		exit    int
+		verdict string
+		from    int // the request whose name is the answer
+		asked   int
+		checked float64
+	}{
+		{[]string{"lead", "matched"}, exitOK, "matched", 1, 2, 1001},
+		{[]string{"matched"}, exitOK, "matched", 0, 1, 1000},
+		{[]string{"lead", "none"}, 11, "lead", 0, 2, 1001},
+		{[]string{"none", "lead"}, 11, "lead", 1, 2, 1001},
+		{[]string{"none", "none"}, 12, "none", -1, 2, 1001},
+	} {
+		before := len(h.sentTo("/v1/traces"))
+		h.tr.marks, h.tr.asked = c.marks, 0
+		m := h.expect(c.exit, "", h.suspect)
+		asked := h.sentTo("/v1/traces")[before:]
+		if m["verdict"] != c.verdict || m["copiesChecked"] != c.checked || len(asked) != c.asked {
+			t.Fatalf("%v: %v %v, %d requests", c.marks, m["verdict"], m["copiesChecked"], len(asked))
+		}
+		var sent []string
+		for _, r := range asked {
+			names := copiesOf(t, r).Names
+			if len(names) > 1000 {
+				t.Fatalf("%v: %d names in one request", c.marks, len(names))
+			}
+			sent = append(sent, names...)
+		}
+		slices.Sort(sent)
+		if len(asked) == 2 && !slices.Equal(sent, all) {
+			t.Fatalf("%v: not every copy was asked about: %d", c.marks, len(sent))
+		}
+		if c.from >= 0 {
+			name, _ := m["name"].(string)
+			if c.verdict == "lead" {
+				name, _ = m["unconfirmedName"].(string)
+			}
+			if name != copiesOf(t, asked[c.from]).Names[0] {
+				t.Fatalf("%v: the answer is not request %d's", c.marks, c.from)
+			}
+		}
+	}
+}
+
+func TestTraceSaysWhatItCouldNotCompare(t *testing.T) {
+	h := newTraceHarness(t)
+	a, old, theirs := newShot(1, toward(0.9)), newShot(2, toward(0.95)), newShot(3, toward(0.99))
+	old.model = "sscd-0"
+	h.plain(a, "local", "Pat")
+	h.sealed(old, "local", "")
+	h.sealed(old, "local", "")
+	stranger, _ := records.NewKey()
+	h.keepSealed(stranger, h.trace(theirs, "local"), "local", "")
+	h.tr.shows = a.picture
+
+	m := h.expect(12, "", h.suspect)
+	if m["recordsSkippedForModel"] != float64(2) || m["recordsNotOpened"] != float64(1) || m["copiesChecked"] != float64(1) {
+		t.Fatalf("%v", m)
+	}
+	h.nothingOf(string(old.picture), string(theirs.picture))
+	if code := h.run("trace", h.suspect); code != 12 {
+		t.Fatal(code, h.stderr.String())
+	}
+	for _, want := range []string{"Skipped 2 records made with another fingerprint model", "1 record could not be opened"} {
+		if !strings.Contains(h.stderr.String(), want) {
+			t.Errorf("stderr lacks %q: %s", want, h.stderr.String())
+		}
+	}
+
+	// With no records key the unsealed ones still trace, and the sealed ones are counted.
+	delete(h.vars, "LPS_RECORDS_KEY")
+	if m := h.expect(12, "", h.suspect); m["recordsNotOpened"] != float64(3) || m["recordsSkippedForModel"] != float64(0) || m["copiesChecked"] != float64(1) {
+		t.Fatalf("%v", m)
+	}
+	if h.run("trace", h.suspect); !strings.Contains(h.stderr.String(), "LPS_RECORDS_KEY") {
+		t.Errorf("it does not say how to open them: %s", h.stderr.String())
+	}
+}
+
+func TestTraceSendsNothingUntilItCanAnswer(t *testing.T) {
+	h := newTraceHarness(t)
+	big := make([]byte, 10_000_001)
+	copy(big, jpeg)
+	refuse := func(exit int, code string, args ...string) {
+		t.Helper()
+		h.expect(exit, code, args...)
+		if n := len(h.api.requests()); n != 0 {
+			t.Fatalf("%v: sent %d requests", args, n)
+		}
+	}
+	// An empty records folder has nothing to compare with, and reading does not create it.
+	refuse(exitRefused, "record_not_found", h.suspect)
+	if _, err := os.Stat(h.store.Dir); err == nil {
+		t.Error("trace made the records folder")
+	}
+	h.sealed(newShot(1, toward(0.9)), "local", label)
+
+	refuse(exitUsage, "usage")
+	refuse(exitUsage, "usage", h.suspect, h.suspect)
+	refuse(exitRefused, "input_unreadable", filepath.Join(h.dir, "nope.jpg"))
+	refuse(exitRefused, "unrecognized_file", h.file("words.jpg", []byte("hello")))
+	refuse(exitRefused, "unsupported_photo_type", h.file("a.gif", []byte("GIF89a......")))
+	refuse(exitRefused, "file_too_large", h.file("big.jpg", big))
+	refuse(exitRefused, "key_file_shared", h.suspect, "--key-file", h.suspect)
+	stranger, _ := records.NewKey()
+	other := filepath.Join(h.dir, "stranger.pem")
+	stranger.WriteNew(other)
+	refuse(exitRefused, "record_other_key", h.suspect, "--key-file", other)
+	keyFile := h.vars["LPS_RECORDS_KEY"]
+	delete(h.vars, "LPS_RECORDS_KEY")
+	refuse(exitUsage, "no_records_key", h.suspect)
+	h.vars["LPS_RECORDS_KEY"] = keyFile
+	h.vars["LPS_RECORDS_DIR"] = "relative"
+	refuse(exitRefused, "records_folder_unusable", h.suspect)
+	h.vars["LPS_RECORDS_DIR"] = h.store.Dir
+	delete(h.vars, "LENS_PROOF_SIGN_API_KEY")
+	refuse(exitAuth, "missing_api_key", h.suspect)
+}
+
+func TestTraceTakesNoVerdictFromAnAnswerItCannotUse(t *testing.T) {
+	stray := strings.Repeat("ab", 32)
+	for what, bad := range map[string]struct {
+		path string
+		body string
+	}{
+		"fingerprints: not JSON":     {"/v1/fingerprints", "<html>"},
+		"fingerprints: none":         {"/v1/fingerprints", `{"model":"sscd-1","fingerprints":[]}`},
+		"fingerprints: no model":     {"/v1/fingerprints", `{"fingerprints":[{"fingerprint":[1,0,0]}]}`},
+		"fingerprints: no numbers":   {"/v1/fingerprints", `{"model":"sscd-1","fingerprints":[{}]}`},
+		"matches: no such reference": {"/v1/matches", `{"matched":true,"bestIndex":1}`},
+		"matches: no reference":      {"/v1/matches", `{"matched":true}`},
+		"matches: no answer":         {"/v1/matches", `{}`},
+		"traces: unknown verdict":    {"/v1/traces", `{"verdict":"maybe"}`},
+		"traces: a name not sent":    {"/v1/traces", `{"verdict":"matched","name":"` + stray + `"}`},
+		"traces: a lead not sent":    {"/v1/traces", `{"verdict":"lead","unconfirmedName":"` + stray + `"}`},
+		"traces: not JSON":           {"/v1/traces", ``},
+	} {
+		h := newTraceHarness(t)
+		a := newShot(1, toward(0.9))
+		h.sealed(a, "local", label)
+		h.tr.shows = a.picture
+		h.api.answer = func(r got) reply {
+			if r.path == bad.path {
+				return reply{body: []byte(bad.body)}
+			}
+			return h.tr.answer(r)
+		}
+		m := h.expect(exitTryLater, "unexpected_response", h.suspect)
+		if m["verdict"] != nil {
+			t.Errorf("%s: %v", what, m)
+		}
+		h.noSecrets("")
+	}
+}
+
+func TestTraceRetriesOnlyAsPublished(t *testing.T) {
+	h := newTraceHarness(t)
+	a := newShot(1, toward(0.9))
+	name, _ := h.sealed(a, "local", label)
+	h.tr.shows, h.tr.matched = a.picture, name
+	limited := true
+	h.api.answer = func(r got) reply {
+		if r.path == "/v1/matches" && limited {
+			limited = false
+			return reply{status: 429, code: "rate_limited_per_minute", headers: map[string]string{"Retry-After": "7"}}
+		}
+		return h.tr.answer(r)
+	}
+	var waits []time.Duration
+	h.sleep = func(_ context.Context, d time.Duration) error { waits = append(waits, d); return nil }
+	h.expect(exitOK, "", h.suspect)
+	if !slices.Equal(waits, []time.Duration{7 * time.Second}) {
+		t.Fatalf("waited %v", waits)
+	}
+
+	for _, c := range []struct {
+		status, exit, attempts int
+		code                   string
+	}{
+		{500, exitTryLater, 5, "internal_error"},
+		{404, exitRefused, 1, "not_found"},
+		{422, exitRefused, 1, "photo_size_unsupported"},
+		{401, exitAuth, 1, "unauthorized"},
+	} {
+		before := len(h.api.requests())
+		h.api.answer = func(got) reply { return reply{status: c.status, code: c.code} }
+		m := h.expect(c.exit, c.code, h.suspect)
+		if n := len(h.api.requests()) - before; n != c.attempts {
+			t.Errorf("%s: %d attempts, want %d", c.code, n, c.attempts)
+		}
+		if hint := m["error"].(map[string]any)["hint"]; strings.Contains(strconv.Quote(h.stdout.String()), "Idempotency-Key") {
+			t.Errorf("%s: tracing has no Idempotency-Key: %v", c.code, hint)
+		}
+	}
+}
+
+// GODEBUG makes net/http log what it sends and gets, which here holds the key and the names.
+func TestTraceKeepsTheLogOutOfTheOutput(t *testing.T) {
+	h := newTraceHarness(t)
+	a := newShot(1, toward(0.9))
+	name, _ := h.sealed(a, "local", "")
+	h.tr.shows, h.tr.matched = a.picture, name
+	h.api.before = func() { log.Print("wire dump: secret") }
+	if code := h.run("trace", h.suspect); code != exitOK || strings.Contains(h.stderr.String()+h.stdout.String(), "wire dump") {
+		t.Fatal(code, h.stderr.String())
+	}
+}
+
+// A label is the caller's text, and may have come from elsewhere.
+func TestTracePrintsALabelSafely(t *testing.T) {
+	h := newTraceHarness(t)
+	a := newShot(1, toward(0.9))
+	name, _ := h.sealed(a, "local", hostile)
+	h.tr.shows, h.tr.matched = a.picture, name
+	if code := h.run("trace", h.suspect); code != exitOK {
+		t.Fatal(code, h.stderr.String())
+	}
+	assertTerminalSafe(t, "stdout", h.stdout.String())
+	if m := h.expect(exitOK, "", h.suspect); m["label"] != hostile {
+		t.Fatalf("json label = %q", m["label"])
+	}
+}
+
+func TestTraceHelpNamesItsExitCodes(t *testing.T) {
+	h := newHarness(t, nil)
+	for _, args := range [][]string{{"help", "trace"}, {"trace", "--help"}, {"help"}} {
+		if code := h.run(args...); code != exitOK || !strings.Contains(h.stdout.String(), "lps trace <picture>") || !strings.Contains(h.stdout.String(), "11") || !strings.Contains(h.stdout.String(), "12") {
+			t.Errorf("%v: %d %s", args, code, h.stdout.String())
+		}
+	}
+}
+
+// Two photos can look alike, such as two shots of one scene, so the first that matches by eye is
+// not always the one the copy was made from.
+func TestTraceTriesTheNextPhotoUntilAMarkMatches(t *testing.T) {
+	for what, c := range map[string]struct {
+		marks           []string // what each trace request reads, in turn
+		onlyFirst       bool     // the picture looks like the first photo alone
+		exit            int
+		verdict         string
+		answer          int // the trace request whose name is the answer, -1 none
+		checked         float64
+		matches, traces int
+	}{
+		"none then matched":           {marks: []string{"none", "matched"}, exit: exitOK, verdict: "matched", answer: 1, checked: 3, matches: 2, traces: 2},
+		"a lead then matched":         {marks: []string{"lead", "matched"}, exit: exitOK, verdict: "matched", answer: 1, checked: 3, matches: 2, traces: 2},
+		"a lead then none":            {marks: []string{"lead", "none"}, exit: 11, verdict: "lead", answer: 0, checked: 3, matches: 2, traces: 2},
+		"none then a lead":            {marks: []string{"none", "lead"}, exit: 11, verdict: "lead", answer: 1, checked: 3, matches: 2, traces: 2},
+		"two leads keep the first":    {marks: []string{"lead", "lead"}, exit: 11, verdict: "lead", answer: 0, checked: 3, matches: 2, traces: 2},
+		"none twice":                  {marks: []string{"none", "none"}, exit: 12, verdict: "none", answer: -1, checked: 3, matches: 2, traces: 2},
+		"matched at once":             {marks: []string{"matched"}, exit: exitOK, verdict: "matched", answer: 0, checked: 2, matches: 1, traces: 1},
+		"a lead, nothing else alike":  {marks: []string{"lead"}, onlyFirst: true, exit: 11, verdict: "lead", answer: 0, checked: 2, matches: 2, traces: 1},
+		"no mark, nothing else alike": {marks: []string{"none"}, onlyFirst: true, exit: 12, verdict: "none", answer: -1, checked: 2, matches: 2, traces: 1},
+	} {
+		h := newTraceHarness(t)
+		a, b := newShot(1, toward(0.9)), newShot(2, toward(0.8))
+		h.sealed(a, "local", label)
+		h.sealed(a, "local", "Sam")
+		h.sealed(b, "local", "Kim")
+		h.tr.shows, h.tr.marks = a.picture, c.marks
+		if !c.onlyFirst {
+			h.tr.also = [][]byte{b.picture}
+		}
+		m := h.expect(c.exit, "", h.suspect)
+		matches, traces := h.sentTo("/v1/matches"), h.sentTo("/v1/traces")
+		if m["verdict"] != c.verdict || m["copiesChecked"] != c.checked || len(matches) != c.matches || len(traces) != c.traces {
+			t.Fatalf("%s: %v %v, %d matches and %d traces", what, m["verdict"], m["copiesChecked"], len(matches), len(traces))
+		}
+		if len(matches) == 2 && !slices.EqualFunc(formOf(t, matches[1])["reference"], [][]byte{b.picture}, bytes.Equal) {
+			t.Errorf("%s: the second request holds other than the photo not yet tried", what)
+		}
+		named, _ := m["name"].(string)
+		if c.verdict == "lead" {
+			named, _ = m["unconfirmedName"].(string)
+		}
+		if c.answer < 0 {
+			if m["copyId"] != nil || named != "" {
+				t.Errorf("%s: none names a copy: %v", what, m)
+			}
+		} else {
+			asked := copiesOf(t, traces[c.answer])
+			key, _ := base64.StdEncoding.DecodeString(asked.Key)
+			if named != asked.Names[0] || m["photoId"] != records.PhotoID(key, "local") {
+				t.Errorf("%s: the answer is not request %d's: %v", what, c.answer, m)
+			}
+		}
+		h.noSecrets(named)
+		h.nothingOf("Dana", "Sam", "Kim")
+	}
+}
+
+func TestTraceFailsWholeWhenALaterRequestFails(t *testing.T) {
+	for what, c := range map[string]struct {
+		path string
+		bad  reply
+		exit int
+		code string
+	}{
+		"the second match request": {"/v1/matches", reply{status: 500, code: "internal_error"}, exitTryLater, "internal_error"},
+		"the second match answer":  {"/v1/matches", reply{body: []byte(`{}`)}, exitTryLater, "unexpected_response"},
+		"the second trace request": {"/v1/traces", reply{status: 422, code: "unreadable_file"}, exitRefused, "unreadable_file"},
+	} {
+		h := newTraceHarness(t)
+		a, b := newShot(1, toward(0.9)), newShot(2, toward(0.8))
+		h.sealed(a, "local", label)
+		h.sealed(b, "local", "Kim")
+		h.tr.shows, h.tr.also, h.tr.marks = a.picture, [][]byte{b.picture}, []string{"lead"}
+		seen := 0
+		h.api.answer = func(r got) reply {
+			if r.path == c.path {
+				// Retries of the failed request count too, so it fails from the second on.
+				if seen++; seen > 1 {
+					return c.bad
+				}
+			}
+			return h.tr.answer(r)
+		}
+		m := h.expect(c.exit, c.code, h.suspect)
+		for _, field := range []string{"verdict", "unconfirmedName", "copyId", "label"} {
+			if m[field] != nil {
+				t.Errorf("%s: a failed trace still answers %s = %v", what, field, m[field])
+			}
+		}
+		h.noSecrets("")
+	}
+}
+
+func TestTraceNeverSendsAKeptPictureThatIsNotOne(t *testing.T) {
+	for _, form := range []string{"sealed", "plain"} {
+		h := newTraceHarness(t)
+		bad := newShot(1, toward(0.99))
+		bad.picture = []byte("<svg>not a picture</svg>")
+		if form == "sealed" {
+			h.sealed(bad, "local", "")
+		} else {
+			h.plain(bad, "local", "")
+		}
+		// Alone, there is nothing to compare with, so nothing is sent.
+		h.expect(exitRefused, "record_unreadable", h.suspect)
+		if n := len(h.api.requests()); n != 0 {
+			t.Fatalf("%s: sent %d requests", form, n)
+		}
+		good := newShot(2, toward(0.9))
+		h.sealed(good, "local", "")
+		m := h.expect(12, "", h.suspect)
+		if m["recordsNotOpened"] != float64(1) {
+			t.Errorf("%s: %v", form, m)
+		}
+		h.nothingOf("not a picture")
+	}
+}

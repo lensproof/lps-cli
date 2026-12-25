@@ -1,0 +1,592 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	hexenc "encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"mime"
+	"mime/multipart"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/lensproof/lps-cli/internal/api"
+	"github.com/lensproof/lps-cli/internal/formats"
+	"github.com/lensproof/lps-cli/internal/journal"
+	"github.com/lensproof/lps-cli/internal/records"
+)
+
+type copyFlags struct {
+	output, label, keyFile, photoKeyFrom, aiSource, aiOversight string
+	plain, newCopy                                              bool
+}
+
+type photoRef struct {
+	ids []string // every id this file's records may be kept under
+	key string
+	// onDisk says the key was found in records kept for this file.
+	onDisk bool
+	org    string // the organization --photo-key-from's sealed record names
+}
+
+func runCopy(ctx context.Context, c *cmd, args []string) (map[string]any, *failure) {
+	set, co := newFlags(c, copyHelp)
+	var cf copyFlags
+	set.StringVar(&cf.output, "o", "", "")
+	set.StringVar(&cf.output, "output", "", "")
+	set.StringVar(&cf.label, "for", "", "")
+	set.StringVar(&cf.keyFile, "key-file", "", "")
+	set.StringVar(&cf.photoKeyFrom, "photo-key-from", "", "")
+	set.StringVar(&cf.aiSource, "ai-source", "", "")
+	set.StringVar(&cf.aiOversight, "ai-oversight", "", "")
+	set.BoolVar(&cf.plain, "plain-record", false, "")
+	set.BoolVar(&cf.newCopy, "new-copy", false, "")
+	pos, f, helped := parseArgs(c, set, args, copyHelp)
+	if helped || f != nil {
+		return nil, f
+	}
+	usage := func(message string) (map[string]any, *failure) {
+		return nil, fail(exitUsage, "usage", message).hint("Run lps help copy.")
+	}
+	switch {
+	case len(pos) != 1:
+		return usage("lps copy takes exactly one photo.")
+	case strings.TrimSpace(cf.label) == "":
+		return usage("lps copy needs --for <label>, to say who the copy is for.")
+	case !utf8.ValidString(cf.label):
+		return usage("--for is not UTF-8 text.")
+	case cf.aiSource != "" && !oneOf(cf.aiSource, aiSources):
+		return usage(fmt.Sprintf("--ai-source must be one of %s.", strings.Join(aiSources, ", ")))
+	case cf.aiOversight != "" && !oneOf(cf.aiOversight, aiOversights):
+		return usage(fmt.Sprintf("--ai-oversight must be one of %s.", strings.Join(aiOversights, ", ")))
+	case cf.aiOversight != "" && cf.aiSource == "":
+		return usage("--ai-oversight needs --ai-source.")
+	}
+
+	input := pos[0]
+	data, format, f := readInput(input, formats.Sign)
+	if f != nil {
+		return nil, f
+	}
+	if format.ID != "jpeg" && format.ID != "png" {
+		return nil, fail(exitRefused, "unsupported_photo_type", fmt.Sprintf("Copies can be made of JPEG and PNG photos, and %s is %s. Nothing was sent.", input, format.Label))
+	}
+	c.subject = shorten(api.Printable(filepath.Base(input)))
+
+	var key *records.Key
+	if !cf.plain {
+		if key, f = c.recordsKey(recordsFlags{keyFile: cf.keyFile}); f != nil {
+			return nil, f
+		}
+		if key == nil {
+			return nil, fail(exitUsage, "no_records_key", "There is no records key, so the trace record could not be sealed. Nothing was sent.").
+				hint("Run lps records key new <file> and set " + recordsKeyEnv + " to it, or add --plain-record to keep the record unsealed.")
+		}
+	}
+	dir, err := recordsDir(runtime.GOOS, c.env.Getenv)
+	if err != nil {
+		return nil, storeFailure(err)
+	}
+	store := records.Store{Dir: dir}
+	if err := store.Prepare(); err != nil {
+		return nil, storeFailure(err)
+	}
+
+	digest := sha256.Sum256(data)
+	fileDigest := hexenc.EncodeToString(digest[:])
+	ctx, cancel := context.WithTimeout(ctx, co.timeout)
+	defer cancel()
+	// A new photo's key comes with its first answer, so a second copy of it waits for that.
+	unlock, err := store.Lock(ctx, fileDigest, func() { c.note("Waiting for another lps copy of this photo.") })
+	switch {
+	case ctx.Err() != nil:
+		return nil, fail(exitTryLater, "photo_busy", "Another lps copy of this photo is still running. Nothing was sent.").hint("Run the same command again when it has finished.")
+	case err != nil:
+		return nil, storeFailure(err)
+	}
+	defer unlock()
+	ref, givenKey, f := findPhotoKey(store, key, fileDigest, cf.photoKeyFrom)
+	if f != nil {
+		return nil, f
+	}
+	if ref.onDisk {
+		unlock()
+	}
+
+	pending, f := c.prepareCopyOutput(input, cf.output)
+	if f != nil {
+		return nil, f
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			pending.abort()
+		}
+	}()
+
+	client, f := c.client(ctx)
+	if f != nil {
+		return nil, f
+	}
+	j, err := c.journal()
+	if err != nil {
+		return nil, fail(exitUsage, "journal_unavailable", fmt.Sprintf("Cannot keep the Idempotency-Key on disk: %v. Nothing was sent.", err)).
+			hint("Set " + stateEnv + " to a folder this user can write.")
+	}
+	name, _ := json.Marshal([]string{"/v1/copies", fileDigest, cf.label, cf.aiSource, cf.aiOversight, givenKey})
+	id := journal.ID(client.Origin, name)
+	if !cf.newCopy && !j.MaybeSent(id) {
+		if f := hasLabel(store, key, ref.ids, cf.label); f != nil {
+			return nil, f
+		}
+	}
+	lease, err := j.Acquire(id, cf.newCopy)
+	var nk *journal.NeedsNewKeyError
+	switch {
+	case errors.As(err, &nk):
+		return nil, copyNeedsNew(nk)
+	case err != nil:
+		return nil, fail(exitInternal, "journal_error", fmt.Sprintf("%v. Nothing was sent.", err))
+	}
+	c.extra["idempotencyKey"] = lease.Key
+	c.extra["input"] = input
+	if lease.Reused {
+		c.note("Reusing this copy's Idempotency-Key from an earlier run.")
+	}
+
+	header := map[string]string{"Content-Type": format.MIME, "Idempotency-Key": lease.Key}
+	for name, value := range map[string]string{"X-Lens-Photo-Key": ref.key, "X-Lens-AI-Source": cf.aiSource, "X-Lens-AI-Oversight": cf.aiOversight} {
+		if value != "" {
+			header[name] = value
+		}
+	}
+	// Under GODEBUG, net/http logs headers and answers, which hold the photo key here.
+	log.SetOutput(io.Discard)
+	res, f := c.sendBilled(ctx, *client, j, id, api.Request{Method: "POST", Path: "/v1/copies", Body: data, Header: header}, lease.Exposed, false, "")
+	if f != nil {
+		f.Hint = strings.ReplaceAll(f.Hint, "--new-key", "--new-copy")
+		if cf.newCopy && f.exit == exitTryLater && j.MaybeSent(id) {
+			f.Hint = "Run the same command again without --new-copy. It then sends the same Idempotency-Key; with --new-copy it would be a new, billed copy."
+		}
+		if f.Code == "photo_not_markable" {
+			f.Hint = "Try once more: each copy gets a new mark. A starter workspace needs --new-copy for that."
+		}
+		return nil, f
+	}
+
+	// With --new-copy, the same command again is a new copy, so the rerun has to drop it.
+	again := "run the same command again. It sends the same Idempotency-Key."
+	if cf.newCopy {
+		again = "run the same command again without --new-copy. It then sends the same Idempotency-Key; with --new-copy it would be a new, billed copy."
+	}
+	answer, got, ok := readCopyAnswer(res)
+	if !ok {
+		j.Outcome(id, true)
+		return nil, &failure{exit: exitTryLater, Code: "unexpected_response", RequestID: res.RequestID(),
+			Message: "The API answered 200, but the answer is not a trace record and a marked photo, so nothing was written.",
+			Hint:    "For an approved organization the copy can be made again without a second charge: " + again}
+	}
+	photoID, copyID, kept, err := keepRecord(store, key, ref, fileDigest, cf.label, answer)
+	if err != nil {
+		j.Outcome(id, true)
+		return nil, fail(exitInternal, "record_write_failed", fmt.Sprintf("The copy was made, but its trace record could not be kept, so the copy was not written: %v.", err)).
+			hint("Fix the records folder, then " + again)
+	}
+	final := pending.final
+	if pending.dir != "" {
+		stem := strings.TrimSuffix(filepath.Base(input), filepath.Ext(input))
+		// A file system takes 255 bytes, and the date and the copy's id need some of them.
+		for len(stem) > 180 {
+			_, n := utf8.DecodeLastRuneInString(stem)
+			stem = stem[:len(stem)-n]
+		}
+		final = filepath.Join(pending.dir, c.env.Now().Format("2006-01-02")+"_"+stem+"-copy-"+copyID[:8]+"."+got.Ext)
+	}
+	pending.final = final
+	_, starter := intHeader(res.Header, "X-Lens-Starter-Remaining")
+	if err := pending.commit(answer.copied); err != nil {
+		j.Outcome(id, true)
+		return nil, fail(exitInternal, "output_write_failed", fmt.Sprintf("The copy was made and its record kept, but writing %s failed: %v.", final, unwrapPathErr(err))).
+			hint("Fix the problem, then " + again)
+	}
+	committed = true
+	if err := j.DeliveredCopy(id, final, starter); err != nil {
+		c.note(fmt.Sprintf("The journal could not be updated: %v.", err))
+	}
+
+	result := map[string]any{
+		"input": input, "output": final, "bytes": len(answer.copied), "contentType": got.MIME,
+		"photoId": photoID, "copyId": copyID, "record": kept, "records": filepath.Join(dir, photoID),
+		"idempotencyKey": lease.Key, "idempotencyKeyReused": lease.Reused, "requestId": res.RequestID(), "attempts": res.Attempts,
+	}
+	addLimits(result, res.Header)
+	var msg strings.Builder
+	p := c.errp
+	fmt.Fprintf(&msg, "%sWrote %s, copy %s of photo %s. Its trace record is in %s.\n", p.mark("✓", p.ok), api.Printable(final), copyID, photoID, api.Printable(filepath.Join(dir, photoID)))
+	switch kept {
+	case "plain":
+		c.say(&msg, result, "The record and the label are kept unsealed, in files only you can read.")
+	case "local":
+		why := "The record is sealed with the organization id \"local\": it traces on this computer. To save it with Lens Proof, run lps records save --org <your organization id>, which seals it for your organization as it saves it."
+		if !answer.hasRecord {
+			why += " Add your public key in the developer console, " + consoleURL + ", to get records sealed for your organization."
+		}
+		c.say(&msg, result, why)
+	}
+	if n, ok := result["starterRemaining"].(int); ok {
+		fmt.Fprintf(&msg, "%sStarter signatures left: %d. Starter signatures use a test certificate that is not publicly trusted.\n", p.mark("!", p.warn), n)
+	}
+	if w, ok := result["warnings"].([]string); ok {
+		for _, word := range w {
+			fmt.Fprintf(&msg, "%s%s %s\n", p.mark("!", p.warn), p.warn("Warning:"), warningText(word))
+		}
+	}
+	result["_stdout"] = final
+	result["_stderr"] = msg.String()
+	return result, nil
+}
+
+func (c *cmd) say(msg *strings.Builder, result map[string]any, text string) {
+	if c.asJSON {
+		c.notices = append(c.notices, text)
+		return
+	}
+	fmt.Fprintf(msg, "%s%s\n", c.errp.mark("!", c.errp.warn), text)
+}
+
+func findPhotoKey(store records.Store, key *records.Key, digest, from string) (ref photoRef, given string, f *failure) {
+	indexed, err := store.Lookup(digest)
+	if err != nil {
+		return ref, "", storeFailure(err)
+	}
+	ref.ids = indexed
+	for _, id := range indexed {
+		entries, err := store.Photo(id)
+		if err != nil {
+			return ref, "", storeFailure(err)
+		}
+		if len(entries) > 0 {
+			if ref.key, f = storedPhotoKey(store, key, entries[0]); f != nil {
+				return ref, "", f
+			}
+			ref.onDisk = true
+			break
+		}
+	}
+	if from != "" {
+		in, err := readRecordInput(from)
+		if err != nil {
+			return ref, "", unreadable(err)
+		}
+		photoID, photoKey := in.trace.PhotoID, in.trace.Key
+		if in.sealed {
+			if key == nil {
+				return ref, "", fail(exitUsage, "no_records_key", from+" is sealed, so its photo key needs your records key. Nothing was sent.").hint("Leave out --plain-record.")
+			}
+			raw, _, err := key.OpenPhoto(in.photo)
+			if err != nil {
+				return ref, "", openFailure(err)
+			}
+			photoID, photoKey = in.photo.PhotoID, base64.StdEncoding.EncodeToString(raw)
+			ref.org = in.photo.OrgID
+		}
+		if raw, err := base64.StdEncoding.DecodeString(photoKey); err != nil || len(raw) != 32 || !records.IsID(photoID) {
+			return ref, "", unreadable(fmt.Errorf("%s holds no photo key", from))
+		}
+		if ref.key != "" && ref.key != photoKey {
+			return ref, "", fail(exitRefused, "photo_key_conflict", "This photo already has a photo key, and "+from+" holds another. Nothing was sent.").
+				hint("Leave out --photo-key-from.")
+		}
+		ref.key = photoKey
+		ref.ids = append(ref.ids, photoID)
+		sum := sha256.Sum256([]byte(photoKey))
+		given = hexenc.EncodeToString(sum[:])
+	}
+	if raw, err := base64.StdEncoding.DecodeString(ref.key); err == nil && ref.key != "" {
+		ref.ids = append(ref.ids, records.PhotoID(raw, localOrg))
+	}
+	slices.Sort(ref.ids)
+	ref.ids = slices.Compact(ref.ids)
+	return ref, given, checkKept(store, key, ref.ids)
+}
+
+// checkKept refuses before the send when a kept photo record that the new copy would join does
+// not open with this key, because the copy could then not be traced with it.
+func checkKept(store records.Store, key *records.Key, ids []string) *failure {
+	for _, id := range ids {
+		entries, err := store.Photo(id)
+		if err != nil {
+			return storeFailure(err)
+		}
+		for _, e := range entries {
+			if !e.Sealed || e.Photo.Photo == "" {
+				continue
+			}
+			if _, f := storedPhotoKey(store, key, e); f != nil {
+				return f
+			}
+			if _, err := key.OpenIndex(e.Photo); err != nil {
+				return openFailure(err)
+			}
+			break
+		}
+	}
+	return nil
+}
+
+func storedPhotoKey(store records.Store, key *records.Key, e records.Entry) (string, *failure) {
+	if !e.Sealed {
+		p, err := store.PlainPhotoOf(e.PhotoID)
+		if err != nil {
+			return "", storeFailure(err)
+		}
+		return p.Key, nil
+	}
+	if key == nil {
+		return "", fail(exitUsage, "no_records_key", "This photo's record is sealed, so another copy of it needs your records key. Nothing was sent.").
+			hint("Leave out --plain-record and set " + recordsKeyEnv + ".")
+	}
+	raw, _, err := key.OpenPhoto(e.Photo)
+	if err != nil {
+		return "", openFailure(err)
+	}
+	return base64.StdEncoding.EncodeToString(raw), nil
+}
+
+func hasLabel(store records.Store, key *records.Key, ids []string, label string) *failure {
+	for _, id := range ids {
+		entries, err := store.Photo(id)
+		if err != nil {
+			return storeFailure(err)
+		}
+		for _, e := range entries {
+			text := e.PlainLabel
+			if e.Label != nil && key != nil {
+				opened, err := key.OpenLabel(*e.Label)
+				// A label sealed to another key is not this caller's. One that is damaged may be this one.
+				if err != nil && !errors.Is(err, records.ErrOtherKey) {
+					return openFailure(err)
+				}
+				text = opened
+			}
+			if text == label {
+				f := fail(exitNeedsNewKey, "copy_exists", "This photo already has a copy for this label, copy "+e.CopyID+". Nothing was sent.")
+				return f.hint("Use that copy. To make another one, add --new-copy. That is billed.")
+			}
+		}
+	}
+	return nil
+}
+
+func copyNeedsNew(nk *journal.NeedsNewKeyError) *failure {
+	if nk.Delivered {
+		return &failure{exit: exitNeedsNewKey, Code: "copy_exists", PreviousKey: nk.Key,
+			Message: fmt.Sprintf("This copy was already made and written to %s. Nothing was sent.", nk.Output),
+			Hint:    "Use the file already written. To make another copy, add --new-copy. That is billed."}
+	}
+	return &failure{exit: exitNeedsNewKey, Code: "needs_new_key", PreviousKey: nk.Key,
+		Message: "Making this copy again could be billed: " + nk.Error() + ".",
+		Hint:    "Run lps usage to see what was billed. To make the copy anyway, add --new-copy."}
+}
+
+type copyOutput struct {
+	*pendingOutput
+	dir string
+}
+
+func (c *cmd) prepareCopyOutput(input, out string) (copyOutput, *failure) {
+	var dir string
+	switch info, err := os.Stat(out); {
+	case out == "":
+		if dir = c.env.Getenv(outputDirEnv); dir == "" {
+			dir = filepath.Dir(input)
+		} else if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+			return copyOutput{}, fail(exitUsage, "output_dir_missing", outputDirEnv+" is "+dir+", which is not a folder. Nothing was sent.").
+				hint("Create the folder, fix " + outputDirEnv + ", or pass -o.")
+		}
+	case err == nil && info.IsDir():
+		dir = out
+	}
+	final := out
+	if dir != "" {
+		final = filepath.Join(dir, ".lps-name-follows")
+	}
+	if _, err := os.Lstat(final); dir == "" && err == nil {
+		return copyOutput{}, fail(exitRefused, "output_exists", final+" already exists, and lps copy never replaces a file. Nothing was sent.").hint("Pass a path that does not exist, with -o.")
+	}
+	pending, f := prepareOutput(input, final, false)
+	if f != nil {
+		return copyOutput{}, f
+	}
+	return copyOutput{pendingOutput: pending, dir: dir}, nil
+}
+
+type copyAnswer struct {
+	trace     records.Trace
+	record    *records.Record
+	hasRecord bool
+	copied    []byte
+}
+
+func readCopyAnswer(res *api.Response) (a copyAnswer, got formats.Format, ok bool) {
+	_, params, err := mime.ParseMediaType(res.Header.Get("Content-Type"))
+	if err != nil || params["boundary"] == "" {
+		return a, got, false
+	}
+	parts := map[string][]byte{}
+	for r := multipart.NewReader(bytes.NewReader(res.Body), params["boundary"]); ; {
+		p, err := r.NextRawPart()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return a, got, false
+		}
+		data, err := io.ReadAll(p)
+		if err != nil {
+			return a, got, false
+		}
+		parts[p.FormName()] = data
+	}
+	if json.Unmarshal(parts["trace"], &a.trace) != nil || !records.IsID(a.trace.PhotoID) || a.trace.Check() != nil {
+		return a, got, false
+	}
+	if raw, found := parts["record"]; found {
+		a.hasRecord = true
+		var r records.Record
+		if json.Unmarshal(raw, &r) == nil {
+			a.record = &r
+		}
+	}
+	a.copied = parts["copy"]
+	got, ok = formats.Sniff(a.copied)
+	return a, got, ok && (got.ID == "jpeg" || got.ID == "png")
+}
+
+func keepRecord(store records.Store, key *records.Key, ref photoRef, digest, label string, a copyAnswer) (photoID, copyID, kept string, err error) {
+	if key == nil {
+		photoKey, errKey := base64.StdEncoding.DecodeString(a.trace.Key)
+		name, errName := hexenc.DecodeString(a.trace.Name)
+		if err := errors.Join(errKey, errName, store.AddPlain(a.trace)); err != nil {
+			return "", "", "", err
+		}
+		// A photo's file that was already there stays, so it has to be of this key.
+		if kept, err := store.PlainPhotoOf(a.trace.PhotoID); err != nil || kept.Key != a.trace.Key {
+			return "", "", "", errors.Join(err, errors.New("the photo is kept under this id with another key"))
+		}
+		copyID = records.CopyID(photoKey, name)
+		err := errors.Join(store.SetIndex(digest, a.trace.PhotoID), store.AddPlainLabel(a.trace.PhotoID, copyID, label))
+		return a.trace.PhotoID, copyID, "plain", err
+	}
+	photoKey, err := base64.StdEncoding.DecodeString(a.trace.Key)
+	if err != nil {
+		return "", "", "", err
+	}
+	// Only a photo of this same key lends its organization. For any other, this copy is a first
+	// one, and its record has to carry the photo's half.
+	org := ""
+	for _, id := range ref.ids {
+		entries, err := store.Photo(id)
+		if err != nil {
+			return "", "", "", err
+		}
+		if len(entries) > 0 && entries[0].Sealed && records.PhotoID(photoKey, entries[0].Photo.OrgID) == id {
+			org = entries[0].Photo.OrgID
+			break
+		}
+	}
+	// Without the photo's half on disk, this record has to carry it.
+	have := org != ""
+	if !have {
+		org = ref.org
+	}
+	var record records.Record
+	usable := false
+	if have || org == "" {
+		record, usable = usableRecord(key, org, a)
+	}
+	kept = "sealed"
+	if !usable {
+		if org == "" {
+			org = localOrg
+		}
+		if record, err = key.Seal(org, a.trace, !have); err != nil {
+			return "", "", "", err
+		}
+		if org == localOrg {
+			kept = "local"
+		}
+	}
+	if err := store.Add(record); err != nil {
+		return "", "", "", err
+	}
+	// A photo's record that was already there stays, so read back what the copy will rely on.
+	if err := readBack(store, key, record, a.trace); err != nil {
+		return "", "", "", err
+	}
+	sealedLabel, err := key.SealLabel(record.PhotoID, record.CopyID, label)
+	if err != nil {
+		return "", "", "", err
+	}
+	return record.PhotoID, record.CopyID, kept, errors.Join(store.SetIndex(digest, record.PhotoID), store.AddLabel(sealedLabel))
+}
+
+func readBack(store records.Store, key *records.Key, record records.Record, trace records.Trace) error {
+	entries, err := store.Photo(record.PhotoID)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if e.CopyID == record.CopyID && e.Sealed {
+			if opened, err := key.OpenTrace(e.Photo, e.Record); err == nil && opened.Name == trace.Name && opened.Key == trace.Key {
+				return nil
+			}
+		}
+	}
+	return errors.New("the record kept for this copy does not open with your records key")
+}
+
+func usableRecord(key *records.Key, org string, a copyAnswer) (records.Record, bool) {
+	if a.record == nil || org == localOrg {
+		return records.Record{}, false
+	}
+	r := *a.record
+	want := org
+	if want == "" {
+		want = r.OrgID
+	}
+	ours, err := key.Seal(want, a.trace, false)
+	if err != nil || r.OrgID != want || r.Version != records.Version || r.PhotoID != ours.PhotoID || r.CopyID != ours.CopyID {
+		return records.Record{}, false
+	}
+	photoKey, err := base64.StdEncoding.DecodeString(a.trace.Key)
+	if err != nil {
+		return records.Record{}, false
+	}
+	if name, err := records.OpenCopy(photoKey, r); err != nil || name != a.trace.Name {
+		return records.Record{}, false
+	}
+	if org != "" {
+		return r, true
+	}
+	opened, err := key.OpenTrace(r, r)
+	if err != nil || opened.Picture != a.trace.Picture || opened.FingerprintModel != a.trace.FingerprintModel || !sameJSON(opened.Fingerprint, a.trace.Fingerprint) {
+		return records.Record{}, false
+	}
+	return r, true
+}
+
+func sameJSON(a, b json.RawMessage) bool {
+	var x, y bytes.Buffer
+	return json.Compact(&x, a) == nil && json.Compact(&y, b) == nil && bytes.Equal(x.Bytes(), y.Bytes())
+}

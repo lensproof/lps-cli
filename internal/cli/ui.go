@@ -14,11 +14,12 @@ import (
 // NO_COLOR, TERM=dumb, and CI turn color, motion, or both off, so agents and logs get plain text.
 
 const (
-	clearLine = "\r\x1b[2K"
-	// showAfter keeps a fast request from flashing a spinner.
-	showAfter  = 250 * time.Millisecond
+	clearLine  = "\r\x1b[2K"
 	frameEvery = 80 * time.Millisecond
 )
+
+// showAfter keeps a fast request from flashing a spinner. A variable so a test can raise it.
+var showAfter = 250 * time.Millisecond
 
 var sgr = regexp.MustCompile(`\x1b\[[0-9;]*m`)
 

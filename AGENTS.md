@@ -11,6 +11,10 @@ Lens Proof Sign API. `CLAUDE.md` imports this file.
 - The format table and type sniffing mirror https://sign.lensproof.app/docs/media-types.
   `TestRegistryAndSnifferMatchBackend` runs the server's own registry on the same vectors
   when `LPS_BACKEND_FORMATS` points at it.
+- The records key file and the sealed record mirror `sealed-records.mjs` and the server's
+  `seal.mjs`. `internal/records/interop_test.go` runs both ways against them when
+  `LPS_BACKEND_SEALING` is a folder holding the two files. `testdata/sealed-by-backend.json`
+  holds ciphertext from `seal.mjs` to a test key derived at run time. Never commit a private key.
 - Text about validation results names the validator, lists the codes, and never writes
   "verified", "authentic", or a trust claim.
 

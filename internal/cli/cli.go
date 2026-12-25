@@ -92,6 +92,9 @@ const (
 	exitNeedsNewKey        = 7
 	exitNoCredentials      = 9
 	exitValidationFailures = 10
+	// lps trace's two answers that are not a match.
+	exitLead    = 11
+	exitNoMatch = 12
 )
 
 // keyShape is the API's key format (https://sign.lensproof.app/docs/authentication).
@@ -107,18 +110,20 @@ var exitTable = []struct {
 	{exitAuth, "No usable API key", "Ask the person to run `lps login` in their own terminal."},
 	{exitAccount, "The organization cannot sign now", "Tell the person; an admin acts."},
 	{exitRefused, "The file or request was refused", "Report `error.code`; do not retry unchanged."},
-	{exitTryLater, "No usable answer yet", "Rerun the same command later, unchanged."},
-	{exitNeedsNewKey, "Signing this file again is billed", "Ask the person before adding `--new-key`."},
+	{exitTryLater, "No usable answer yet", "Rerun the same command later. Leave out `--new-key` and `--new-copy`."},
+	{exitNeedsNewKey, "Signing or copying this file again is billed", "Ask the person before adding `--new-key`, or `--new-copy` for `lps copy`."},
 	{exitNoCredentials, "No Content Credentials in the file", "Report it."},
 	{exitValidationFailures, "Failure codes present (`--fail-on-failure`)", "Report the codes."},
+	{exitLead, "`lps trace` found a lead only", "Say that it is unconfirmed and not evidence against anyone."},
+	{exitNoMatch, "`lps trace` found no mark", "Say that the picture can still be one of the copies."},
 }
 
 func exitCodesText() string {
 	var b strings.Builder
 	for _, e := range exitTable {
-		fmt.Fprintf(&b, "  %-3d %s. %s\n", e.code, e.meaning, strings.ReplaceAll(e.next, "`", ""))
+		fmt.Fprintf(&b, "  %-3d %s. %s\n", e.code, e.meaning, e.next)
 	}
-	return b.String()
+	return strings.ReplaceAll(b.String(), "`", "")
 }
 
 type Env struct {
@@ -269,6 +274,9 @@ func init() {
 		"login":    {loginHelp, runLogin},
 		"status":   {statusHelp, runStatus},
 		"logout":   {logoutHelp, runLogout},
+		"records":  {recordsHelp, runRecords},
+		"copy":     {copyHelp, runCopy},
+		"trace":    {traceHelp, runTrace},
 	}
 }
 
@@ -369,6 +377,9 @@ func (c *cmd) phaseLabel(phase string) string {
 	if c.name == "login" || c.name == "status" {
 		return "Checking your key"
 	}
+	if c.name == "records" {
+		return "Working with saved records"
+	}
 	switch phase {
 	case "upload":
 		return "Uploading " + c.subject
@@ -376,11 +387,18 @@ func (c *cmd) phaseLabel(phase string) string {
 		if c.name == "sign" {
 			return "Receiving the signed copy"
 		}
+		if c.name == "copy" {
+			return "Receiving the marked copy"
+		}
 		return "Receiving the answer"
 	}
 	switch c.name {
 	case "sign":
 		return "Signing " + c.subject
+	case "copy":
+		return "Marking " + c.subject
+	case "trace":
+		return "Tracing " + c.subject
 	case "validate":
 		return "Validating " + c.subject
 	}
@@ -794,6 +812,14 @@ func classify(code string, status int) (int, string) {
 		return exitNoCredentials, ""
 	case "response_too_large":
 		return exitInternal, "This answer may be a billed signature, but no signed file from the API is this large, so check " + originEnv + ". A rerun sends the same Idempotency-Key."
+	case "storage_not_enabled":
+		return exitRefused, "An organization admin can turn storage on in the developer console, " + consoleURL + "."
+	case "record_limit_reached":
+		return exitRefused, "To make room, delete saved photos with lps records delete <photoId> --remote, or contact Lens Proof."
+	case "sealing_key_changed":
+		return exitRefused, "It is sealed to a key that is not your organization's current key, so it cannot be saved. Keep it and that key file: it still traces on this computer."
+	case "photo_not_found":
+		return exitRefused, "lps records list --remote shows the saved photo ids."
 	case "redirect_refused":
 		return exitRefused, "Check " + originEnv + ". The API never redirects, so a redirect means the origin is wrong or something in between is answering."
 	}

@@ -45,7 +45,7 @@ func open(t *testing.T) (*Journal, *clock, string) {
 func TestTransitions(t *testing.T) {
 	type step struct {
 		after   time.Duration // clock advance before this step
-		do      string        // acquire, acquireNew, delivered, deliveredStarter, refusedBeforeAdmission, ambiguous
+		do      string        // acquire, acquireNew, delivered, deliveredStarter, deliveredCopy, refusedBeforeAdmission, ambiguous
 		want    string        // for acquire: "mint", "reuse", "needsNewKey"
 		sameKey bool          // for reuse: same key as the previous acquire
 	}
@@ -65,6 +65,9 @@ func TestTransitions(t *testing.T) {
 		{"never admitted, past the window, still reuses", []step{{do: "acquire", want: "mint"}, {do: "refusedBeforeAdmission"}, {after: 48 * time.Hour, do: "acquire", want: "reuse", sameKey: true}}},
 		{"delivered starter file needs --new-key at once", []step{{do: "acquire", want: "mint"}, {do: "deliveredStarter"}, {after: time.Minute, do: "acquire", want: "needsNewKey"}}},
 		{"--new-key replaces a delivered entry", []step{{do: "acquire", want: "mint"}, {do: "delivered"}, {after: 30 * time.Hour, do: "acquireNew", want: "mint"}, {do: "acquire", want: "reuse", sameKey: true}}},
+		{"a delivered copy needs --new-copy at once", []step{{do: "acquire", want: "mint"}, {do: "deliveredCopy"}, {after: time.Minute, do: "acquire", want: "needsNewKey"}}},
+		{"--new-copy replaces a delivered copy", []step{{do: "acquire", want: "mint"}, {do: "deliveredCopy"}, {do: "acquireNew", want: "mint"}, {do: "acquire", want: "reuse", sameKey: true}}},
+		{"a copy's lost answer reuses its key", []step{{do: "acquire", want: "mint"}, {do: "ambiguous"}, {after: time.Hour, do: "acquire", want: "reuse", sameKey: true}}},
 		{"entries older than the prune age are gone", []step{{do: "acquire", want: "mint"}, {do: "delivered"}, {after: PruneAfter + time.Hour, do: "reopen"}, {do: "acquire", want: "mint"}}},
 	}
 	for _, tc := range cases {
@@ -100,6 +103,10 @@ func TestTransitions(t *testing.T) {
 					}
 				case "delivered", "deliveredStarter":
 					if err := j.Delivered("file1", "/out.jpg", s.do == "deliveredStarter"); err != nil {
+						t.Fatal(err)
+					}
+				case "deliveredCopy":
+					if err := j.DeliveredCopy("file1", "/copy.jpg", false); err != nil {
 						t.Fatal(err)
 					}
 				case "refusedBeforeAdmission", "ambiguous":

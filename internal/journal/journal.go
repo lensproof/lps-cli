@@ -88,7 +88,9 @@ type entry struct {
 	DeliveredAt time.Time `json:"deliveredAt,omitzero"`
 	Output      string    `json:"output,omitempty"`
 	Starter     bool      `json:"starter,omitempty"`
-	TouchedAt   time.Time `json:"touchedAt"`
+	// Once marks a delivery that no rerun repeats: a replayed copy is a different copy.
+	Once      bool      `json:"once,omitempty"`
+	TouchedAt time.Time `json:"touchedAt"`
 }
 
 // settle folds a send with no recorded outcome into ExposedAt.
@@ -178,6 +180,9 @@ func (j *Journal) Acquire(id string, newKey bool) (Lease, error) {
 		return Lease{}, err
 	}
 	e.settle()
+	if e.Once && !e.DeliveredAt.IsZero() {
+		return Lease{}, &NeedsNewKeyError{Key: e.Key, Delivered: true, Output: e.Output, FirstSentAt: e.ExposedAt}
+	}
 	if e.Starter && !e.ExposedAt.IsZero() {
 		return Lease{}, &NeedsNewKeyError{Key: e.Key, Delivered: !e.DeliveredAt.IsZero(), Starter: true, Output: e.Output, FirstSentAt: e.ExposedAt}
 	}
@@ -203,6 +208,17 @@ func (j *Journal) mint(id, path string, now time.Time, replace bool) (Lease, err
 		return Lease{}, err
 	}
 	return Lease{Key: e.Key}, nil
+}
+
+// MaybeSent says that an earlier run's send may have been admitted and no file came of it. A send
+// the API refused before admission made nothing, so it does not count.
+func (j *Journal) MaybeSent(id string) bool {
+	path, err := j.path(id)
+	if err != nil {
+		return false
+	}
+	e, err := read(path)
+	return err == nil && e.DeliveredAt.IsZero() && (!e.ExposedAt.IsZero() || !e.PendingAt.IsZero())
 }
 
 // Outcome records how the pending send ended. maybeAdmitted is false only when the API
@@ -276,6 +292,13 @@ func (j *Journal) MarkApproved(id string) error {
 		return err
 	}
 	return os.Rename(tmp.Name(), path)
+}
+
+func (j *Journal) DeliveredCopy(id, output string, starter bool) error {
+	return j.update(id, func(e *entry) {
+		e.settle()
+		e.DeliveredAt, e.Output, e.Starter, e.Once = j.now().UTC(), output, starter, true
+	})
 }
 
 func (j *Journal) MarkStarter(id string) error {

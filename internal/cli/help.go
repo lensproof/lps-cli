@@ -1,15 +1,22 @@
 package cli
 
 var rootHelp = `lps adds Content Credentials to PDFs, photos, and videos with the Lens Proof Sign API.
+It also makes marked copies of a photo, and says which copy a picture came from.
 
 Usage:
   lps sign <file> [-o <path>] [flags]   Sign one file and write the signed copy.
+  lps copy <photo> --for <label>        Make one marked copy of a photo for one recipient.
+                                        Billed as one signature.
+  lps trace <picture>                   Say which copy a picture came from. Not billed. Exit 0
+                                        matched, 11 lead, 12 none.
   lps validate <file> [flags]           Get the validation report for one file.
   lps usage [flags]                     Show where the organization stands against its limits.
   lps formats [flags]                   List the accepted file types and size limits.
   lps login [--with-key]                Save your API key in the OS keychain.
   lps status [flags]                    Show which key is in use and check that it works.
   lps logout                            Remove the saved key.
+  lps records <action>                  Manage the records key file and your trace records,
+                                        here and saved with Lens Proof.
   lps help <command>                    Show help for one command.
   lps help agents                       Print the guide for coding agents (SKILL.md).
   lps help troubleshooting              What each error means and what to do.
@@ -28,14 +35,98 @@ Environment:
                             Default https://sign-api.lensproof.app.
   NO_COLOR                  Set to turn color off. Color and the progress line appear only at a
                             terminal, never with --json, in a pipe, with TERM=dumb, or in CI.
-                            At a terminal, sign prints the output path only in its summary.
-  LPS_OUTPUT_DIR            Folder for signed copies when -o is not given. It must exist.
-                            Default: next to the input.
+                            At a terminal, sign and copy print the output path only in their
+                            summary.
+  LPS_OUTPUT_DIR            Folder for what lps sign and lps copy write when -o is not given. It
+                            must exist. Default: next to the input.
+  LPS_RECORDS_KEY           Path of your records key file, for lps copy, lps trace and
+                            lps records. Never the key itself. The file holds a private key. lps
+                            reads it on this computer and never sends or prints it.
+  LPS_RECORDS_DIR           Where trace records are kept. Must be an absolute path. Default:
+                            ~/Library/Application Support/lps/records on macOS, and
+                            $XDG_DATA_HOME/lps/records or ~/.local/share/lps/records on Linux.
   LPS_STATE_DIR             Where pending Idempotency-Keys are kept. Must be an absolute path.
                             Default: the user cache folder.
 
 Exit codes:
 ` + exitCodesText() + ``
+
+const copyHelp = `Usage: lps copy <photo> --for <label> [flags]
+
+Make one marked copy of a JPEG or PNG photo, up to 10 MB, for one recipient. The mark is
+hidden in the picture, so that lps trace can say which copy a leaked picture came from. A mark
+can be lost, so no copy is sure to be traced. Each copy counts as one signature and is billed
+like one.
+
+It sends the photo to POST /v1/copies, and the photo's own key when one is kept here. It never
+sends the label, the file name, or your records key.
+
+The trace record is written first, and then the copy. The record is a secret, and without it
+the copy can never be traced. It is sealed to your records key, a file that holds a private key
+and stays on this computer. Make one with lps records key new <file>, and back it up.
+
+Flags:
+  --for <label>            Who the copy is for. Required. It stays on this computer, sealed
+                           to your records key, and is never sent or put in a file name.
+  -o, --output <path>      Where to write the copy, or a folder. Default: next to the photo,
+                           or in LPS_OUTPUT_DIR, as YYYY-MM-DD_<name>-copy-<id>.<ext>, with
+                           the first 8 characters of the copy id. No file is ever replaced.
+  --key-file <file>        Your records key file. Default: the path in LPS_RECORDS_KEY.
+  --plain-record           Keep the record and the label unsealed, in files only you can
+                           read. Anyone who reads them can trace the photo's copies and see
+                           who each is for. lps records save and export leave them out.
+  --new-copy               Make another copy for a label that already has one. Billed.
+  --photo-key-from <file>  Use the photo key of this record, for a photo whose file changed.
+                           Never use it for a different photo.
+  --ai-source <value>      trained_algorithmic_media or composite_with_trained_algorithmic_media.
+  --ai-oversight <value>   fully_autonomous, prompt_guided, or human_validated. Needs --ai-source.
+  --json                   Print one JSON object on stdout. "output" is the copy, "photoId" and
+                           "copyId" name it, and "record" says how the record is kept: "sealed"
+                           for your organization, "local" (sealed, and lps records save needs
+                           --org), or "plain".
+  --timeout <duration>     Most time to spend, retries included. Default 5m.
+
+The same photo and label twice is a rerun. After a lost answer it sends the same Idempotency-Key
+for 23 hours, so an approved organization is not billed twice. After a copy was made it sends
+nothing and exits 7. A starter workspace bills every request, so there a rerun that could be
+billed exits 7 too, until you add --new-copy.
+`
+
+const traceHelp = `Usage: lps trace <picture> [flags]
+
+Say which of your marked copies a JPEG or PNG picture came from, up to 10 MB, such as a photo
+found on a web page or a screenshot of one. It compares the picture with the trace records on
+this computer, and with --remote also with those saved with Lens Proof. None of it counts as a
+signature, and none of it is billed.
+
+It sends the picture to get its fingerprint. When photos of yours look like it, it sends the
+picture again with the small reference pictures of at most five of them. When one of those
+matches, it sends that photo's key and copy names too. Until a mark matches, it goes on to
+the next of the five. Labels and your records key are never sent.
+
+  matched    A copy's mark was found. It says which copy, not who shared it, and it is not proof.
+  lead       Unconfirmed. Only the public mark was read, which anyone can forge. It is not
+             evidence against anyone.
+  none       No mark was found. The picture can still be one of your copies.
+
+The answer shows who the copy is for when this computer has its label, and the copy's name
+when it does not. The name is part of the trace record, so keep it private.
+
+Flags:
+  --remote              Also compare the records saved with Lens Proof, such as those of
+                        copies made on another computer. Needs your records key. A copy that
+                        is both here and saved is counted once, with the label kept here.
+  --key-file <file>     Your records key file. Default: the path in LPS_RECORDS_KEY. Without
+                        it, only unsealed records are compared.
+  --json                Print one JSON object on stdout. "verdict" is matched, lead or none.
+                        "photoId", "copyId" and "label" say which copy. Its name is in "name"
+                        for a match and "unconfirmedName" for a lead. "copiesChecked",
+                        "recordsNotOpened" and "recordsSkippedForModel" say how much was
+                        compared.
+  --timeout <duration>  Most time to spend, retries included. Default 5m.
+
+Exit codes: 0 matched, 11 lead, 12 none. The others are in lps help.
+`
 
 const signHelp = `Usage: lps sign <file> [flags]
 
@@ -148,4 +239,55 @@ https://sign.lensproof.app/developers. LENS_PROOF_SIGN_API_KEY, if set, still ap
 
 Flags:
   --json           Print one JSON object on stdout.
+`
+
+const recordsHelp = `Usage: lps records <action> [flags]
+
+A trace record is what it takes to trace one marked copy. These actions work on the records
+key file and on the records kept on this computer. Only save and --remote send anything: the
+sealed records, or a photo id, and never a label or a plain record. Nothing here is billed.
+None prints a photo key, a private key, or a copy's name.
+
+  lps records key new <file>                             Make a key pair. Writes the private key
+                                                         to a new file and prints the public key
+                                                         for the developer console.
+  lps records key answer <orgId> <keyId> <challenge>     Answer the console's key check.
+  lps records seal <file> -o <new file>                  Seal a trace record, or seal a sealed one
+                                                         again, for --org.
+  lps records open <file> -o <new file>                  Open one sealed record into a trace
+                                                         record. The result is a secret.
+  lps records list                                       List the copies on this computer.
+                                                         --remote lists the saved photos.
+  lps records save --org <orgId> --key-file <file>       Save the records here with Lens Proof.
+                                                         Safe to run again.
+  lps records export -o <new file>                       Write every sealed record and label to
+                                                         one file. Plain records are left out.
+                                                         --remote writes the saved records.
+  lps records delete <photoId>                           Delete one photo's records on this
+                                                         computer. --remote deletes the saved
+                                                         ones instead. Asks first.
+
+The key file holds your private key. It is never sent. Lose it and nobody can open your sealed
+records, Lens Proof included, so back it up. No file is ever replaced.
+
+Saving needs your organization to have storage turned on in the developer console. A record
+sealed with the organization id "local" is sealed again for --org as it is saved, so it gets
+another photo id there, which save prints. The record here does not change. When the API refuses
+one photo, save names it, goes on with the rest, and exits 5. Each copy is one request and the
+API takes 300 a minute, so give a large save more time, such as --timeout 1h.
+
+Flags:
+  --key-file <file>     The records key file. Default: the path in LPS_RECORDS_KEY. key answer,
+                        seal and open need it, and save for "local" records. list uses it to
+                        show who each copy is for.
+  -o, --output <file>   A new file for seal, open and export.
+  --org <id>            Your organization id. For save: needed for "local" records. For seal:
+                        the id to seal for. Default "local", which opens and traces the same.
+  --remote              For list, export and delete: work on the records saved with Lens Proof.
+  --key-id <id>         For seal: refuse unless the key file has this key id.
+  --yes                 For delete: do not ask. Needed with --json, or when there is no terminal.
+  --json                Print one JSON object on stdout. For save, "photos" lists what is saved,
+                        "skipped" the photos the API refused, each with its "code", and
+                        "plainLeftOut" counts the plain records that stayed here.
+  --timeout <duration>  Most time to spend, retries included. Default 5m.
 `

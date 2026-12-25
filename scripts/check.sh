@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The one verification gate. CI and local runs both call this, so they cannot drift.
 # Set LPS_BACKEND_FORMATS to the server's format registry to run the drift test, and
-# LPS_REQUIRE_DRIFT=1 to fail (not skip) when it is missing.
+# LPS_BACKEND_SEALING to a folder holding its seal.mjs and sealed-records.mjs to run the
+# sealing drift tests, and LPS_REQUIRE_DRIFT=1 to fail (not skip) when either is missing.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

@@ -138,85 +138,18 @@ func runSign(ctx context.Context, c *cmd, args []string) (map[string]any, *failu
 	}
 	ctx, cancel := context.WithTimeout(ctx, co.timeout)
 	defer cancel()
-	workspace := ""
-	cache := j
-	if cache == nil {
-		cache, _ = c.journal() // a caller key still remembers "approved"; no folder, no memory
+	stateless := " If the next run cannot see this run's state folder (" + stateEnv + "), add --idempotency-key " + idemKey + "; that keeps the rerun free for an approved organization only."
+	res, f := c.sendBilled(ctx, *client, j, id, api.Request{Method: "POST", Path: "/v1/sign", Body: data, Header: header}, exposed, callerKey, stateless)
+	// With --new-key, the same command again is a new signature, so the rerun has to drop it.
+	again := rerunHint
+	if newKey {
+		again = dropNewKeyHint
 	}
-	if exposed {
-		// An earlier run may have been billed for this key. An approved organization gets a
-		// free replay, but a starter workspace bills every request, so learn which this is
-		// before sending again, and send nothing while that is unknown.
-		var usageErr *api.Error
-		workspace, usageErr = rememberedWorkspace(ctx, *client, cache)
-		switch {
-		case workspace == "" && usageErr != nil && usageErr.Status != 0 && usageErr.Status != 429 && usageErr.Status < 500:
-			// A refusal (a revoked key, a paused account) is the real answer: say that.
-			if j != nil {
-				j.Outcome(id, false)
-			}
-			return nil, apiFailure(usageErr, ctx)
-		case workspace == "trial" && callerKey:
-			return nil, fail(exitNeedsNewKey, "idempotency_key_not_honored", "This is a starter workspace, which ignores the Idempotency-Key and bills every request, so --idempotency-key cannot keep a rerun free. Nothing was sent.").
-				hint("An earlier send with this key may already have spent a starter signature: run lps usage first. Running the command without --idempotency-key sends the file and spends one starter signature.")
-		case workspace == "trial":
-			j.MarkStarter(id)
-			j.Outcome(id, false)
-			f := fail(exitNeedsNewKey, "needs_new_key", "An earlier run sent this file to a starter workspace, which bills every request, so sending it again would spend another starter signature. Nothing was sent.").
-				hint("Run lps usage to see whether a starter signature was spent. If you mean to sign it again, add --new-key.")
-			f.PreviousKey = idemKey
-			return nil, f
-		case workspace == "":
-			if j != nil {
-				j.Outcome(id, false)
-			}
-			f := &failure{exit: exitTryLater}
-			if usageErr != nil {
-				f = apiFailure(usageErr, ctx) // keeps the usage answer's Retry-After and request id
-				f.exit = exitTryLater
-			}
-			f.Code, f.Message = "workspace_unknown", "This file's Idempotency-Key may already have been billed. The usage check did not answer, so the CLI cannot tell whether this is a starter workspace, which bills every request. Nothing was sent."
-			f.Hint = "Run the same command again later. For an approved organization it then sends the same Idempotency-Key, which the API replays without a second charge."
-			return nil, f
+	if f != nil {
+		if newKey && f.exit == exitTryLater && j.MaybeSent(id) {
+			f.Hint = dropNewKeyHint + stateless
 		}
-	}
-	// exposed also remembers that some attempt in this run may have been billed. Only the
-	// last attempt's error comes back, and a refusal there must not erase an earlier attempt.
-	client.MayRetry = func(ctx context.Context, e *api.Error) bool {
-		exposed = exposed || maybeAdmitted(e)
-		if !maybeAdmitted(e) {
-			return true // a refusal before admission billed nothing
-		}
-		// A starter workspace ("trial") bills every request, so a maybe-billed send is retried
-		// only once usage says this is not one. If usage cannot answer, do not retry: the
-		// rerun hint covers an approved organization, and a starter is not charged twice.
-		if workspace == "" {
-			workspace, _ = rememberedWorkspace(ctx, *client, cache)
-		}
-		return workspace != "" && workspace != "trial"
-	}
-	res, err := client.Do(ctx, api.Request{Method: "POST", Path: "/v1/sign", Body: data, Header: header})
-	if err != nil {
-		var apiErr *api.Error
-		if !errors.As(err, &apiErr) {
-			return nil, fail(exitInternal, "internal_error", err.Error())
-		}
-		failure := apiFailure(apiErr, ctx)
-		if j != nil {
-			j.Outcome(id, exposed || maybeAdmitted(apiErr))
-		}
-		switch {
-		case workspace == "trial":
-			failure.exit = exitNeedsNewKey
-			failure.Hint = "This is a starter workspace, which bills every request, so the CLI did not retry. Run lps usage to see whether a starter signature was spent; to sign again, add --new-key."
-			if j != nil {
-				j.MarkStarter(id)
-			}
-		case failure.exit == exitTryLater:
-			failure.Hint += " If the next run cannot see this run's state folder (" + stateEnv + "), add --idempotency-key " + idemKey + "; that keeps the rerun free for an approved organization only."
-		}
-		addLimits(c.extra, apiErr.Header)
-		return nil, failure
+		return nil, f
 	}
 
 	if got, ok := formats.Sniff(res.Body); !ok || got.ID != format.ID {
@@ -225,7 +158,7 @@ func runSign(ctx context.Context, c *cmd, args []string) (map[string]any, *failu
 		}
 		return nil, &failure{exit: exitTryLater, Code: "unexpected_response", RequestID: res.RequestID(),
 			Message: fmt.Sprintf("The API answered 200, but the body is not a %s file, so nothing was written.", format.Label),
-			Hint:    rerunHint}
+			Hint:    again}
 	}
 	_, starter := intHeader(res.Header, "X-Lens-Starter-Remaining")
 	if err := pending.commit(res.Body); err != nil {
@@ -233,7 +166,7 @@ func runSign(ctx context.Context, c *cmd, args []string) (map[string]any, *failu
 			j.Outcome(id, true)
 		}
 		return nil, fail(exitInternal, "output_write_failed", fmt.Sprintf("The file was signed, but writing %s failed: %v.", final, err)).
-			hint("Fix the problem, then " + strings.ToLower(rerunHint[:1]) + rerunHint[1:])
+			hint("Fix the problem, then " + strings.ToLower(again[:1]) + again[1:])
 	}
 	committed = true
 	if j != nil {
@@ -318,6 +251,8 @@ func validIdempotencyKey(s string) bool {
 	return true
 }
 
+const dropNewKeyHint = "Run the same command again without --new-key. It then sends the same Idempotency-Key; with --new-key it would be a new, billed signature."
+
 // rerunHint is what to do after an answer that may have been billed was lost.
 const rerunHint = "Run the same command again, unchanged. It sends the same Idempotency-Key, so for an approved organization a billed signature is replayed without a second charge. A starter workspace bills every request."
 
@@ -400,4 +335,93 @@ func warningText(word string) string {
 		return "an invoice is due soon. An organization admin can see it in the developer console, " + consoleURL + "."
 	}
 	return api.Printable(word) + "."
+}
+
+// sendBilled sends one request that may be billed, under the Idempotency-Key in its header, which
+// the journal holds as id. exposed says an earlier send of that key may have been billed, and
+// stateless is added to the hint of a failure that a rerun can still get back for free.
+func (c *cmd) sendBilled(ctx context.Context, client api.Client, j *journal.Journal, id string, req api.Request, exposed, callerKey bool, stateless string) (*api.Response, *failure) {
+	idemKey := req.Header["Idempotency-Key"]
+	workspace := ""
+	cache := j
+	if cache == nil {
+		cache, _ = c.journal() // a caller key still remembers "approved"; no folder, no memory
+	}
+	if exposed {
+		// An earlier run may have been billed for this key. An approved organization gets a
+		// free replay, but a starter workspace bills every request, so learn which this is
+		// before sending again, and send nothing while that is unknown.
+		var usageErr *api.Error
+		workspace, usageErr = rememberedWorkspace(ctx, client, cache)
+		switch {
+		case workspace == "" && usageErr != nil && usageErr.Status != 0 && usageErr.Status != 429 && usageErr.Status < 500:
+			// A refusal (a revoked key, a paused account) is the real answer: say that.
+			if j != nil {
+				j.Outcome(id, false)
+			}
+			return nil, apiFailure(usageErr, ctx)
+		case workspace == "trial" && callerKey:
+			return nil, fail(exitNeedsNewKey, "idempotency_key_not_honored", "This is a starter workspace, which ignores the Idempotency-Key and bills every request, so --idempotency-key cannot keep a rerun free. Nothing was sent.").
+				hint("An earlier send with this key may already have spent a starter signature: run lps usage first. Running the command without --idempotency-key sends the file and spends one starter signature.")
+		case workspace == "trial":
+			j.MarkStarter(id)
+			j.Outcome(id, false)
+			f := fail(exitNeedsNewKey, "needs_new_key", "An earlier run sent this file to a starter workspace, which bills every request, so sending it again would spend another starter signature. Nothing was sent.").
+				hint("Run lps usage to see whether a starter signature was spent. If you mean to sign it again, add --new-key.")
+			f.PreviousKey = idemKey
+			return nil, f
+		case workspace == "":
+			if j != nil {
+				j.Outcome(id, false)
+			}
+			f := &failure{exit: exitTryLater}
+			if usageErr != nil {
+				f = apiFailure(usageErr, ctx) // keeps the usage answer's Retry-After and request id
+				f.exit = exitTryLater
+			}
+			f.Code, f.Message = "workspace_unknown", "This file's Idempotency-Key may already have been billed. The usage check did not answer, so the CLI cannot tell whether this is a starter workspace, which bills every request. Nothing was sent."
+			f.Hint = "Run the same command again later. For an approved organization it then sends the same Idempotency-Key, which the API replays without a second charge."
+			return nil, f
+		}
+	}
+	// exposed also remembers that some attempt in this run may have been billed. Only the
+	// last attempt's error comes back, and a refusal there must not erase an earlier attempt.
+	client.MayRetry = func(ctx context.Context, e *api.Error) bool {
+		exposed = exposed || maybeAdmitted(e)
+		if !maybeAdmitted(e) {
+			return true // a refusal before admission billed nothing
+		}
+		// A starter workspace ("trial") bills every request, so a maybe-billed send is retried
+		// only once usage says this is not one. If usage cannot answer, do not retry: the
+		// rerun hint covers an approved organization, and a starter is not charged twice.
+		if workspace == "" {
+			workspace, _ = rememberedWorkspace(ctx, client, cache)
+		}
+		return workspace != "" && workspace != "trial"
+	}
+	res, err := client.Do(ctx, req)
+	if err != nil {
+		var apiErr *api.Error
+		if !errors.As(err, &apiErr) {
+			return nil, fail(exitInternal, "internal_error", err.Error())
+		}
+		failure := apiFailure(apiErr, ctx)
+		if j != nil {
+			j.Outcome(id, exposed || maybeAdmitted(apiErr))
+		}
+		switch {
+		case workspace == "trial":
+			failure.exit = exitNeedsNewKey
+			failure.Hint = "This is a starter workspace, which bills every request, so the CLI did not retry. Run lps usage to see whether a starter signature was spent; to sign again, add --new-key."
+			if j != nil {
+				j.MarkStarter(id)
+			}
+		case failure.exit == exitTryLater:
+			failure.Hint += stateless
+		}
+		addLimits(c.extra, apiErr.Header)
+		return nil, failure
+	}
+
+	return res, nil
 }

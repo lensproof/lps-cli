@@ -1,8 +1,9 @@
 # lps, the Lens Proof Sign CLI
 
 `lps` adds Content Credentials to PDFs, photos, and videos with the Lens Proof Sign API, and
-reads validation reports and usage. It is built for people at a shell and for AI agents that
-run shell commands. It has no dependencies outside the Go standard library.
+reads validation reports and usage. It also makes a marked copy of a photo for each person who
+gets it, and says which copy a leaked picture came from. It is built for people at a shell and
+for AI agents that run shell commands. It has no dependencies outside the Go standard library.
 
 ## Install
 
@@ -45,6 +46,69 @@ Add `--json` to any command to get one JSON object on stdout. Run `lps help` for
 and the exit code table. Something wrong? `lps status` checks the key, and
 `lps help troubleshooting` (the same text as [TROUBLESHOOTING.md](TROUBLESHOOTING.md)) says
 what each error means and what to do.
+
+## Marked copies and tracing
+
+```sh
+lps records key new ~/records-key.pem      # once: make your records key, and back it up
+export LPS_RECORDS_KEY=~/records-key.pem   # the path of the file, never the key itself
+lps copy photo.jpg --for "Dana Lee"        # writes 2026-12-25_photo-copy-1a2b3c4d.jpg
+lps copy photo.jpg --for "Sam Roe"         # another copy of the same photo, billed again
+lps trace found.jpg                        # says which copy this picture came from
+lps records list                           # the copies made here, and who each one is for
+```
+
+`lps copy` hides a mark in the photo and signs the copy. It writes the copy's trace record on this
+computer first, and then the copy. Without its record, a copy can never be traced. Once a copy is
+made, the same photo and label again sends nothing and exits `7`. Add `--new-copy` to make and pay
+for another copy. [Marked copies](https://sign.lensproof.app/docs/copies) says what changes in the
+photo.
+
+`lps trace` compares a picture with those records. It has three answers:
+
+| Answer | Exit | What it means |
+| --- | --- | --- |
+| matched | 0 | This copy's mark was found in the picture. That does not say who shared it, and it is not proof. |
+| lead | 11 | Unconfirmed. Only the public mark was read, and anyone can forge that. It is not evidence against anyone. |
+| none | 12 | No mark was found. The picture can still be one of your copies, because a mark can be lost. |
+
+What each command sends, and what is billed:
+
+| Command | Sends | Billed |
+| --- | --- | --- |
+| `lps copy` | The photo, the photo's own key when one is kept here, and the AI values you pass. | One signature for each copy. |
+| `lps trace` | The picture. For at most five photos that look like it, their small reference pictures. For each of those that matches, the photo's key and its copy names. | No. |
+| `lps records save` | Your sealed records, one request for each copy. | No. |
+| `lps records list`, `export` and `delete` with `--remote` | A request to list, or a photo id. | No. |
+| `lps trace --remote` | The same as `lps trace`, and requests to list and read the saved records. | No. |
+| Every other `lps records` action | Nothing. | No. |
+
+- **The label stays here.** `--for` is never sent, and never put in a file name. The file name of
+  the photo is not sent either.
+- **The records key file holds your private key.** That is `~/records-key.pem` above. `lps` reads
+  it on this computer. It never sends, prints, or copies it, and it refuses a key file that other
+  users can read. Lose the file and nobody can open your sealed records, Lens Proof included.
+- **Records are sealed.** They are in `~/Library/Application Support/lps/records` on macOS and
+  `~/.local/share/lps/records` on Linux. `LPS_RECORDS_DIR` names another folder. Back up this
+  folder and the key file.
+- **`--plain-record` keeps the record and the label unsealed**, for use without a records key.
+  Only your user can read the files, but anyone who gets them can trace the photo's copies and see
+  who each copy is for. `lps records save` and `lps records export` leave them out.
+
+To save your records with Lens Proof as well, an organization admin first adds your public key and
+turns storage on in the [developer console](https://sign.lensproof.app/developers). Only approved
+organizations can turn it on. Add the key before the first copy of a photo. Then its records come
+back sealed for your organization.
+
+```sh
+lps records save                           # saves the records here, still sealed; safe to repeat
+lps records save --org <id> --timeout 1h   # --org for records made before the key was added
+lps trace found.jpg --remote               # also compares the saved records
+```
+
+The organization id is in the command that the console gives you when it checks your key. Saving
+takes one request for each copy, and the API takes 300 a minute, so give a large save a longer
+`--timeout`. When the API refuses one photo, `lps` names it and goes on with the rest.
 
 ## The API key
 
@@ -92,8 +156,8 @@ not have to write them yourself.
   printed, and it is only sent over HTTPS. On macOS the saved key is protected from other
   users, not from other programs you run: they can read it with `security find-generic-password`. Redirects are refused.
 - **The output is never half written.** The signed file is written to a temp file, synced,
-  and moved into place. The input is never overwritten, and an existing output is replaced
-  only with `--force`.
+  and moved into place. The input is never overwritten. `lps sign` replaces an existing output
+  only with `--force`, and `lps copy` never replaces one.
 
 ## At a terminal
 
@@ -108,12 +172,17 @@ off color only; the progress line stays.
   Branch on `exitCode` and `error.code`. Never parse `error.message`.
 - `lps help agents` prints the agent guide, which is also `skills/lps/SKILL.md`. A test keeps
   it in step with the binary.
-- Exit `6` means "run the same command again later, unchanged". Exit `7` means signing the
-  file again would be billed, so ask the person before you pass `--new-key`.
+- Exit `6` means "run the same command again later". Leave out `--new-key` and `--new-copy` then:
+  with one of them, the rerun is a new, billed request. Exit `7` means signing or copying the file
+  again would be billed, so ask the person before you pass `--new-key` or `--new-copy`.
+- Exit `11` is an unconfirmed lead from `lps trace`, and `12` means it found no mark. Neither is a
+  match. Report a match as "this copy", never as "this person leaked it".
 - A validation report with no failure codes says nothing about whether the content is true.
   Report the codes. Do not summarize them as "verified".
 - Never ask a person to paste the API key into a chat. Ask them to set the variable, or use a
   secret manager such as `op run`.
+- Never open, print, move, or commit the records key file. The person runs the commands that make
+  it or use it.
 
 ## Build and test
 

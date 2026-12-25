@@ -1,6 +1,6 @@
 ---
 name: lps
-description: Sign PDFs, photos, and videos with C2PA Content Credentials, or read a file's validation codes, with the Lens Proof Sign CLI (lps). Use when a task asks to sign, add Content Credentials to, or validate a file with Lens Proof Sign, or to check its usage.
+description: Sign PDFs, photos, and videos with C2PA Content Credentials, make a marked copy of a photo for each recipient, find out which copy a leaked picture came from, or read a file's validation codes, with the Lens Proof Sign CLI (lps). Use when a task asks to sign, add Content Credentials to, copy for a recipient, trace, or validate a file with Lens Proof Sign, or to check its usage.
 ---
 
 # lps
@@ -15,6 +15,17 @@ the exit code and `error.code`, never on `error.message`.
 - `lps usage --json` shows limits and what is left. Free.
 - `lps formats --json` lists accepted types and size caps. Offline.
 - `lps status --json` says whether a key is set up and works. Free. Run it first.
+- `lps copy <photo> --for <label> --json` makes one marked copy of a JPEG or PNG for one
+  recipient. Each copy is billed as one signature. It reports `output`, `photoId`, `copyId` and
+  `record`. The label stays on this computer.
+- `lps trace <picture> --json` says which copy a picture came from. Not billed. It sends the
+  picture, and for photos that look like it, their small reference pictures, a photo key and
+  copy names. It reports `verdict`, `photoId`, `copyId` and `label`. `--remote` also compares the
+  records saved with Lens Proof.
+- `lps records list --json` lists the copies made on this computer. Offline, unless you add
+  `--remote`, which lists the saved photos.
+- `lps records save --json` saves the sealed records with Lens Proof. Not billed. `photos` lists
+  what is saved and `skipped` lists each photo the API refused, with its `code`.
 
 ## Exit codes
 
@@ -27,20 +38,37 @@ the exit code and `error.code`, never on `error.message`.
 | 3 | No usable API key | Ask the person to run `lps login` in their own terminal. |
 | 4 | The organization cannot sign now | Tell the person; an admin acts. |
 | 5 | The file or request was refused | Report `error.code`; do not retry unchanged. |
-| 6 | No usable answer yet | Rerun the same command later, unchanged. |
-| 7 | Signing this file again is billed | Ask the person before adding `--new-key`. |
+| 6 | No usable answer yet | Rerun the same command later. Leave out `--new-key` and `--new-copy`. |
+| 7 | Signing or copying this file again is billed | Ask the person before adding `--new-key`, or `--new-copy` for `lps copy`. |
 | 9 | No Content Credentials in the file | Report it. |
 | 10 | Failure codes present (`--fail-on-failure`) | Report the codes. |
+| 11 | `lps trace` found a lead only | Say that it is unconfirmed and not evidence against anyone. |
+| 12 | `lps trace` found no mark | Say that the picture can still be one of the copies. |
 <!-- exit-codes:end -->
+
+A lead and a "none" are answers, so their JSON has `"ok": true`. Read `verdict` or the exit code.
 
 ## Rules
 
 - Never ask for, print, or read the API key. Never run `lps login`: the person does.
-- Add `--new-key` or `--force` only after the person says yes.
-- Do not edit a signed file.
+- Add `--new-key`, `--new-copy` or `--force` only after the person says yes.
+- Do not edit a signed file or a marked copy.
 - Report validation codes as codes. Never call a file verified, authentic, or trusted.
 - A starter workspace bills every request, reruns included. Check `lps usage --json` before
-  signing several files.
+  signing or copying several files.
+- The records key file holds a private key. Never open, print, move, or commit it. The person
+  makes it with `lps records key new`, and runs the commands that use it in their own terminal:
+  `lps copy`, `lps trace` and `lps records` when `LPS_RECORDS_KEY` or `--key-file <file>` names it.
+  Give them the command to run.
+- Add `--plain-record` only when the person asks for it. It keeps the record and the label
+  unsealed on this computer.
+- Never print, log, or commit a trace record, or the `name` or `unconfirmedName` that a trace
+  reports.
+- Report a trace with its limits. A match says which copy a picture came from. It does not say who
+  shared it, and it is not proof. A lead is unconfirmed. After a "none", the picture can still be
+  one of the copies.
+- Do not promise that a copy can be traced. A mark can be lost.
+- `lps records delete` cannot be undone. Add `--yes` only after the person says yes.
 
 ## When something fails
 
@@ -49,8 +77,19 @@ Branch on `error.code`. Full guide: `lps help troubleshooting`.
 - `missing_api_key`, `unauthorized`, `key_revoked`, `key_expired`: ask the person to run
   `lps login` in their terminal, then `lps status --json`.
 - `needs_terminal`: you ran `lps login`. Ask the person to run it instead.
-- Exit 6, any code: rerun the same command, unchanged, after `error.retryAfterSeconds` seconds if that field is present.
-- `needs_new_key`, `idempotency_key_used`, `idempotency_replay_limit`: exit 7. Ask the person before `--new-key`; it bills again.
+- Exit 6, any code: rerun the same command after `error.retryAfterSeconds` seconds if that field is present. Leave out `--new-key` and `--new-copy`: with one of them, the rerun is a new, billed request.
+- `needs_new_key`, `idempotency_key_used`, `idempotency_replay_limit`: exit 7. Ask the person before `--new-key`, or `--new-copy` for `lps copy`; it bills again.
 - `idempotency_key_not_honored`: exit 7. A starter workspace ignores `--idempotency-key <key>`; ask the person before signing without it, because that spends a starter signature.
+- `copy_exists`: exit 7. This photo already has a copy for this label. Use that copy, or ask the person before `--new-copy`.
+- `output_write_failed`, `record_write_failed`: exit 1. The file may be billed, and it was not written. Fix the folder or the name, then rerun without `--new-key` or `--new-copy`.
 - `unrecognized_file`, `file_too_large`: exit 5. Check `lps formats --json`.
+- `unsupported_photo_type`, `photo_size_unsupported`, `photo_type_unsupported`, `unreadable_file`, `copy_too_large`, `location_not_removable`: exit 5. This photo cannot be used as it is. Tell the person.
+- `photo_not_markable`: exit 5. One more try can work, because each copy gets a new mark. In a starter workspace, ask first.
+- `no_records_key`, `key_file_unreadable`, `key_file_shared`: no usable records key. Ask the person to name the key file or fix it. Do not switch to `--plain-record` on your own.
+- `record_not_found`: exit 5. There is no trace record to work with. Tell the person.
+- `record_other_key`, `record_does_not_open`, `record_unreadable`: exit 5. The records do not open with this key file. Ask the person which one they were sealed to.
+- `storage_not_enabled`: exit 5. An organization admin has to turn storage on. Never do that for them.
+- `sealing_key_changed`, `photo_not_found`, `record_limit_reached`: exit 5 from `lps records save`. Report `photos` and `skipped`, and keep the records on this computer.
+- `invalid_record_request`: exit 5. Check `--org <id>`: it must be the organization of the API key.
+- `confirmation_needed`: exit 2. Nothing was deleted. Ask the person before `--yes`.
 - `identity_key_unusable`, `identity_certificate_expired`: exit 4. Stop the whole batch and tell the person; an organization admin must fix the identity before any file can sign.

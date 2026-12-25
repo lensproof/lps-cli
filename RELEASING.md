@@ -2,6 +2,19 @@
 
 A release is not done until Homebrew users get it. Do all four steps in one go.
 
+## Before anything is pushed
+
+A push to this repository publishes it, history included, and a tag cannot be taken back from the
+Go module proxy. Before the first push of a change, and again before the tag:
+
+1. `scripts/check.sh` passes. Record its pass and skip counts.
+2. `scripts/prepublish.sh` passes.
+3. Someone who did not write the change reviews the whole diff for security, and every finding
+   is fixed or answered in writing.
+4. Read each new file and document as a stranger would. Plans and working notes stay out.
+
+## The release
+
 1. **Tag main.** On an up-to-date `main` with CI green:
 
    ```sh
