@@ -198,6 +198,11 @@ func runUsage(ctx context.Context, c *cmd, args []string) (map[string]any, *fail
 		return nil, &failure{exit: exitTryLater, Code: "unexpected_response", RequestID: res.RequestID(), Message: "The API answered 200, but the body is not JSON.", Hint: "Run the same command again."}
 	}
 	var text strings.Builder
+	if orgID, ok := usage["orgId"].(string); ok {
+		if org := strings.TrimSpace(api.Printable(orgID)); org != "" {
+			fmt.Fprintf(&text, "Organization: %s\n", org)
+		}
+	}
 	num := func(k string) string {
 		if v, ok := usage[k].(float64); ok {
 			return fmt.Sprintf("%d", int64(v))

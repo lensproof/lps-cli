@@ -293,8 +293,8 @@ ones under `photos` are saved. A photo in both lists is saved in part. The error
 ### `invalid_record_request` (exit 5)
 
 The API did not accept the record. The usual cause is a wrong `--org`. It must be the id of the
-organization that your API key belongs to. The developer console shows it under Saved
-records, in the Sealing key card.
+organization that your API key belongs to. Run `lps status` to see it, or check Saved records in
+the developer console (in the Sealing key card).
 
 ### `storage_not_enabled` (exit 5)
 

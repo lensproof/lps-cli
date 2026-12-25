@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/lensproof/lps-cli/internal/api"
 	"github.com/lensproof/lps-cli/internal/records"
@@ -98,40 +99,60 @@ func sealedLocally(e records.Entry) bool {
 	return e.Sealed && e.CopyID != "" && e.Record.OrgID == localOrg
 }
 
+// openedLocal is a "local"-sealed entry whose trace has already been opened on disk, before
+// any network call is made to infer the organization id.
+type openedLocal struct {
+	localID string
+	trace   records.Trace
+}
+
+// openLocals opens every "local"-sealed entry using key, without needing an organization id.
+func openLocals(entries []records.Entry, key *records.Key) (opened []openedLocal, notOpened int, why error) {
+	for _, e := range entries {
+		if !sealedLocally(e) {
+			continue
+		}
+		trace, err := key.OpenTrace(e.Photo, e.Record)
+		if err != nil {
+			notOpened, why = notOpened+1, err
+			continue
+		}
+		opened = append(opened, openedLocal{localID: e.PhotoID, trace: trace})
+	}
+	return opened, notOpened, why
+}
+
 // uploads is every sealed copy here, by the photo it is saved under. One sealed with the
 // organization id "local" is sealed again for org, in memory, so its photo gets another id.
-// notSaved counts those that do not open with key, and why says why one of them does not.
-func uploads(entries []records.Entry, key *records.Key, org string) (out []*upload, notSaved int, why error) {
+// notSaved counts those that do not open or seal with key, and why says why one of them failed.
+func uploads(entries []records.Entry, locals []openedLocal, key *records.Key, org string) (out []*upload, notSaved int, why error) {
 	byID := map[string]*upload{}
-	// What is sealed for an organization already goes first, and is sent as it is.
-	for _, locally := range []bool{false, true} {
-		for _, e := range entries {
-			// A plain record is never sent, and a photo with no copy has nothing to trace.
-			if !e.Sealed || e.CopyID == "" || sealedLocally(e) != locally {
-				continue
-			}
-			photo, copied := e.Photo, e.Record
-			if locally {
-				trace, err := key.OpenTrace(photo, copied)
-				if err == nil {
-					photo, err = key.Seal(org, trace, true)
-				}
-				if err != nil {
-					notSaved, why = notSaved+1, err
-					continue
-				}
-				copied = records.Record{Version: photo.Version, OrgID: photo.OrgID, PhotoID: photo.PhotoID, CopyID: photo.CopyID, Copy: photo.Copy}
-				photo.CopyID, photo.Copy = "", ""
-			}
-			u := byID[copied.PhotoID]
-			if u == nil {
-				u = &upload{localID: e.PhotoID, photo: photo}
-				byID[copied.PhotoID], out = u, append(out, u)
-			}
-			if !slices.ContainsFunc(u.copies, func(r records.Record) bool { return r.CopyID == copied.CopyID }) {
-				u.copies = append(u.copies, copied)
-			}
+	add := func(localID string, photo, copied records.Record) {
+		u := byID[copied.PhotoID]
+		if u == nil {
+			u = &upload{localID: localID, photo: photo}
+			byID[copied.PhotoID], out = u, append(out, u)
 		}
+		if !slices.ContainsFunc(u.copies, func(r records.Record) bool { return r.CopyID == copied.CopyID }) {
+			u.copies = append(u.copies, copied)
+		}
+	}
+	// What is sealed for an organization already goes first, and is sent as it is.
+	for _, e := range entries {
+		if !e.Sealed || e.CopyID == "" || sealedLocally(e) {
+			continue
+		}
+		add(e.PhotoID, e.Photo, e.Record)
+	}
+	for _, item := range locals {
+		photo, err := key.Seal(org, item.trace, true)
+		if err != nil {
+			notSaved, why = notSaved+1, err
+			continue
+		}
+		copied := records.Record{Version: photo.Version, OrgID: photo.OrgID, PhotoID: photo.PhotoID, CopyID: photo.CopyID, Copy: photo.Copy}
+		photo.CopyID, photo.Copy = "", ""
+		add(item.localID, photo, copied)
 	}
 	return out, notSaved, why
 }
@@ -197,6 +218,50 @@ func refusesOnePhoto(code, sentOrg, askedOrg string) bool {
 	return false
 }
 
+// usableServerOrg says whether an orgId returned by GET /v1/usage is safe to seal records under.
+func usableServerOrg(s string) bool {
+	if s == "" || len(s) > 255 || s == localOrg || strings.Contains(s, "|") || api.Printable(s) != s {
+		return false
+	}
+	return !strings.ContainsFunc(s, unicode.IsSpace)
+}
+
+// inferOrg asks GET /v1/usage for the API key's organization id when saving "local" records
+// without --org. Older servers that do not return orgId fall back to asking for --org.
+func (c *cmd) inferOrg(ctx context.Context, client *api.Client) (string, *failure) {
+	res, err := client.Do(ctx, api.Request{Method: "GET", Path: "/v1/usage"})
+	if err != nil {
+		var apiErr *api.Error
+		if !errors.As(err, &apiErr) {
+			return "", fail(exitInternal, "internal_error", err.Error())
+		}
+		f := apiFailure(apiErr, ctx)
+		if f.exit == exitTryLater {
+			f.Hint = "Run the same command again."
+		}
+		return "", f
+	}
+	var u struct {
+		OrgID  string `json:"orgId"`
+		Status string `json:"status"`
+	}
+	if json.Unmarshal(res.Body, &u) != nil || (u.Status != "trial" && u.Status != "approved") {
+		return "", &failure{exit: exitTryLater, Code: "unexpected_response", RequestID: res.RequestID(),
+			Message: "The API answered 200, but not with a usage report.",
+			Hint:    "Check LPS_API_ORIGIN, then run the same command again."}
+	}
+	if u.OrgID == "" {
+		return "", fail(exitUsage, "usage", `Some records are sealed with the organization id "local", and this API did not return an organization id, so saving them needs --org <your organization id>. No records were sent.`).
+			hint("Run lps help records.")
+	}
+	if !usableServerOrg(u.OrgID) {
+		return "", &failure{exit: exitTryLater, Code: "unexpected_response", RequestID: res.RequestID(),
+			Message: "The API returned an unusable organization id in its usage report.",
+			Hint:    "Pass --org <your organization id>, or run the same command again."}
+	}
+	return u.OrgID, nil
+}
+
 func (c *cmd) recordsSave(ctx context.Context, rf recordsFlags, store records.Store) (map[string]any, *failure) {
 	if rf.org == localOrg || strings.Contains(rf.org, "|") {
 		return nil, fail(exitUsage, "usage", fmt.Sprintf("--org %q is not an organization id.", rf.org)).hint("Pass the id of the organization your API key belongs to.")
@@ -209,17 +274,32 @@ func (c *cmd) recordsSave(ctx context.Context, rf recordsFlags, store records.St
 	if f != nil {
 		return nil, f
 	}
+	var client *api.Client
+	var locals []openedLocal
+	notOpened := 0
+	var why error
+	org := rf.org
 	if slices.ContainsFunc(entries, sealedLocally) {
-		if rf.org == "" {
-			return nil, fail(exitUsage, "usage", `Some records are sealed with the organization id "local", so saving them needs --org <your organization id>. Nothing was sent.`).
-				hint("Run lps help records.")
-		}
 		if key == nil {
 			return nil, fail(exitUsage, "no_records_key", `Records sealed with the organization id "local" are sealed again before they are saved, which needs your records key. Nothing was sent.`).
 				hint("Pass --key-file <file> or set " + recordsKeyEnv + ".")
 		}
+		// Open local records before any network call so a wrong key fails locally.
+		locals, notOpened, why = openLocals(entries, key)
+		if len(locals) > 0 && org == "" {
+			if client, f = c.client(ctx); f != nil {
+				return nil, f
+			}
+			if org, f = c.inferOrg(ctx, client); f != nil {
+				return nil, f
+			}
+		}
 	}
-	planned, notOpened, why := uploads(entries, key, rf.org)
+	planned, sealFailed, sealWhy := uploads(entries, locals, key, org)
+	notOpened += sealFailed
+	if why == nil {
+		why = sealWhy
+	}
 	plain := 0
 	for _, e := range entries {
 		if !e.Sealed {
@@ -230,9 +310,10 @@ func (c *cmd) recordsSave(ctx context.Context, rf recordsFlags, store records.St
 	report, skipped := []savedRow{}, []skippedRow{}
 	var stopped, refused *failure
 	if len(planned) > 0 {
-		client, f := c.client(ctx)
-		if f != nil {
-			return nil, f
+		if client == nil {
+			if client, f = c.client(ctx); f != nil {
+				return nil, f
+			}
 		}
 		for _, u := range planned {
 			row := savedRow{PhotoID: u.copies[0].PhotoID, LocalPhotoID: u.localID}
@@ -243,13 +324,17 @@ func (c *cmd) recordsSave(ctx context.Context, rf recordsFlags, store records.St
 			if f == nil {
 				continue
 			}
-			if refusesOnePhoto(f.Code, sentOrg, rf.org) {
+			if refusesOnePhoto(f.Code, sentOrg, org) {
 				refused, skipped = f, append(skipped, skippedRow{row.PhotoID, row.LocalPhotoID, f.Code})
 				continue
 			}
 			switch {
 			case f.Code == "invalid_record_request":
-				f.Hint = "Check --org: it must be the organization your API key belongs to."
+				if rf.org != "" {
+					f.Hint = "Check --org: it must be the organization your API key belongs to."
+				} else {
+					f.Hint = "The API refused the organization id it returned. Pass --org <your organization id> or run lps status."
+				}
 			case f.exit == exitTryLater:
 				f.Hint = "What was saved stays saved, so run the same command again. Many records take longer than --timeout allows: pass a longer one, such as --timeout 1h."
 			}

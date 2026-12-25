@@ -23,6 +23,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -462,6 +463,13 @@ func TestUnwritableJournalSendsNothing(t *testing.T) {
 	if code := h.run("sign", in, "--json"); code != 2 || errCode(h.json()) != "journal_unavailable" || len(api.requests()) != 0 {
 		t.Fatalf("exit %d %v, %d requests", code, h.json(), len(api.requests()))
 	}
+	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
+		// /usr is owned by root with mode 0755: not writable by others, but another user owns it.
+		h.vars["LPS_STATE_DIR"] = "/usr"
+		if code := h.run("sign", in, "--json"); code != 2 || errCode(h.json()) != "journal_unavailable" || len(api.requests()) != 0 {
+			t.Fatalf("sign with /usr state dir: exit %d %v, %d requests", code, h.json(), len(api.requests()))
+		}
+	}
 }
 
 func TestUsedKeyNeedsExplicitNewKey(t *testing.T) {
@@ -621,22 +629,29 @@ func TestValidate(t *testing.T) {
 }
 
 func TestUsage(t *testing.T) {
-	body := `{"status":"trial","limits":null,"usedThisMinute":0,"usedToday":1,"admittedThisMonth":1,"signedThisMonth":1,"includedMonthly":null,"warnings":[],"hold":null,"days":[],"starterRemaining":9}`
+	body := `{"orgId":"org_01TRIAL","status":"trial","limits":null,"usedThisMinute":0,"usedToday":1,"admittedThisMonth":1,"signedThisMonth":1,"includedMonthly":null,"warnings":[],"hold":null,"days":[],"starterRemaining":9}`
 	api := newAPI(t, reply{body: []byte(body)})
 	h := newHarness(t, api)
 	if code := h.run("usage", "--json"); code != 0 {
 		t.Fatalf("exit %d %s", code, h.stdout.String())
 	}
 	m := h.json()
-	if m["usage"].(map[string]any)["status"] != "trial" {
+	usageMap := m["usage"].(map[string]any)
+	if usageMap["status"] != "trial" || usageMap["orgId"] != "org_01TRIAL" {
 		t.Fatalf("json = %v", m)
 	}
 	if r := api.requests()[0]; r.path != "/v1/usage" || len(r.body) != 0 {
 		t.Fatalf("usage request = %s body %q", r.path, r.body)
 	}
 	api.replies = []reply{{body: []byte(body)}}
-	if code := h.run("usage"); code != 0 || !strings.Contains(h.stdout.String(), "Starter signatures left: 9") {
+	if code := h.run("usage"); code != 0 || !strings.Contains(h.stdout.String(), "Organization: org_01TRIAL") || !strings.Contains(h.stdout.String(), "Starter signatures left: 9") {
 		t.Fatalf("human usage: exit %d, stdout %q", code, h.stdout.String())
+	}
+	// An older server that omits orgId still works and prints no empty Organization line.
+	older := `{"status":"approved","limits":{"perMinute":30,"perDay":1500,"monthlyCreditLimit":null},"usedThisMinute":0,"usedToday":0,"admittedThisMonth":0,"signedThisMonth":0,"includedMonthly":0,"warnings":[],"hold":null,"days":[]}`
+	api.replies = []reply{{body: []byte(older)}}
+	if code := h.run("usage"); code != 0 || strings.Contains(h.stdout.String(), "Organization:") {
+		t.Fatalf("older usage: exit %d, stdout %q", code, h.stdout.String())
 	}
 }
 

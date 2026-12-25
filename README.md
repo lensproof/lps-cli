@@ -78,7 +78,7 @@ What each command sends, and what is billed:
 | --- | --- | --- |
 | `lps copy` | The photo, the photo's own key when one is kept here, and the AI values you pass. | One signature for each copy. |
 | `lps trace` | The picture. For at most five photos that look like it, their small reference pictures. For each of those that matches, the photo's key and its copy names. | No. |
-| `lps records save` | Your sealed records, one request for each copy. | No. |
+| `lps records save` | Your sealed records, one request for each copy (and a usage read for records sealed locally when `--org` is omitted). | No. |
 | `lps records list`, `export` and `delete` with `--remote` | A request to list, or a photo id. | No. |
 | `lps trace --remote` | The same as `lps trace`, and requests to list and read the saved records. | No. |
 | Every other `lps records` action | Nothing. | No. |
@@ -102,13 +102,16 @@ back sealed for your organization.
 
 ```sh
 lps records save                           # saves the records here, still sealed; safe to repeat
-lps records save --org <id> --timeout 1h   # --org for records made before the key was added
+lps records save --timeout 1h              # give a large save more time (add --org <id> to override)
 lps trace found.jpg --remote               # also compares the saved records
 ```
 
-The developer console shows the organization id under Saved records, in the Sealing key card. Saving
-takes one request for each copy, and the API takes 300 a minute, so give a large save a longer
-`--timeout`. When the API refuses one photo, `lps` names it and goes on with the rest.
+`lps status` and `lps usage` show your organization id, and `lps records save` picks it up
+automatically for records made before the key was added (pass `--org <id>` to override, or against
+an older API). The developer console also shows the organization id under Saved records, in the
+Sealing key card. Saving takes one request for each copy, and the API takes 300 a minute, so give
+a large save a longer `--timeout`. When the API refuses one photo, `lps` names it and goes on with
+the rest.
 
 ## The API key
 

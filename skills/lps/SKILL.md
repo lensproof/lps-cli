@@ -14,7 +14,8 @@ the exit code and `error.code`, never on `error.message`.
   which is large.
 - `lps usage --json` shows limits and what is left. Free.
 - `lps formats --json` lists accepted types and size caps. Offline.
-- `lps status --json` says whether a key is set up and works. Free. Run it first.
+- `lps status --json` says whether a key is set up and works, and reports `orgId` when the API
+  returns it. Free. Run it first.
 - `lps copy <photo> --for <label> --json` makes one marked copy of a JPEG or PNG for one
   recipient. Each copy is billed as one signature. It reports `output`, `photoId`, `copyId` and
   `record`. The label stays on this computer.

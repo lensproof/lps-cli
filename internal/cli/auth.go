@@ -143,6 +143,7 @@ func runLogin(ctx context.Context, c *cmd, args []string) (map[string]any, *fail
 		return nil, f
 	}
 	var u struct {
+		OrgID            string   `json:"orgId"`
 		Status           string   `json:"status"`
 		StarterRemaining *float64 `json:"starterRemaining"`
 	}
@@ -165,6 +166,12 @@ func runLogin(ctx context.Context, c *cmd, args []string) (map[string]any, *fail
 	p := c.errp
 	var msg strings.Builder
 	msg.WriteString(p.mark("✓", p.ok) + "Saved your key " + maskKey(key) + " in the " + c.env.Keyring.Name() + " for " + origin + ".\n")
+	if u.OrgID != "" {
+		result["orgId"] = u.OrgID
+		if org := strings.TrimSpace(api.Printable(u.OrgID)); org != "" {
+			msg.WriteString(p.dim("  Organization: "+org) + "\n")
+		}
+	}
 	switch u.Status {
 	case "trial":
 		result["workspace"] = "trial"
@@ -214,12 +221,16 @@ func runStatus(ctx context.Context, c *cmd, args []string) (map[string]any, *fai
 		return nil, apiFailure(apiErr, tctx)
 	}
 	var u struct {
+		OrgID  string `json:"orgId"`
 		Status string `json:"status"`
 	}
 	if json.Unmarshal(res.Body, &u) != nil || (u.Status != "trial" && u.Status != "approved") {
 		return nil, &failure{exit: exitTryLater, Code: "unexpected_response", RequestID: res.RequestID(),
 			Message: "The API answered 200, but not with a usage report, so the key was not checked.",
 			Hint:    "Check LPS_API_ORIGIN, then run lps status again."}
+	}
+	if u.OrgID != "" {
+		result["orgId"] = u.OrgID
 	}
 	result["workspace"] = u.Status
 	p := c.out
@@ -230,6 +241,9 @@ func runStatus(ctx context.Context, c *cmd, args []string) (map[string]any, *fai
 		from = "the " + c.env.Keyring.Name()
 	}
 	text.WriteString(p.dim("  Key from "+from) + "\n")
+	if org := strings.TrimSpace(api.Printable(u.OrgID)); org != "" {
+		text.WriteString(p.dim("  Organization: "+org) + "\n")
+	}
 	switch u.Status {
 	case "trial":
 		text.WriteString(p.dim("  Starter workspace: test certificate. Run lps usage for what is left.") + "\n")

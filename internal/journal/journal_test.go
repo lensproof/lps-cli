@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -234,6 +235,33 @@ func TestSharedStateFolderIsRefused(t *testing.T) {
 	}
 	if _, err := Open(dir, time.Now); err == nil {
 		t.Fatal("a world-writable state folder was accepted")
+	}
+}
+
+func TestStateFolderOwnedByAnotherUserIsRefused(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no POSIX owner uid")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root owns the system folders")
+	}
+	// /usr is root's and only root can write it, so its mode alone would pass.
+	if _, err := Open("/usr", time.Now); err == nil || !strings.Contains(err.Error(), "belongs to another user") {
+		t.Fatalf("Open(/usr) = %v, want owner error", err)
+	}
+}
+
+func TestSymlinkStateFolderIsRefused(t *testing.T) {
+	real := filepath.Join(t.TempDir(), "real")
+	if err := os.Mkdir(real, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(link, time.Now); err == nil {
+		t.Fatal("a symlink state folder was accepted")
 	}
 }
 

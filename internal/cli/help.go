@@ -82,8 +82,8 @@ Flags:
   --ai-oversight <value>   fully_autonomous, prompt_guided, or human_validated. Needs --ai-source.
   --json                   Print one JSON object on stdout. "output" is the copy, "photoId" and
                            "copyId" name it, and "record" says how the record is kept: "sealed"
-                           for your organization, "local" (sealed, and lps records save needs
-                           --org), or "plain".
+                           for your organization, "local" (sealed; lps records save seals it
+                           for your organization), or "plain".
   --timeout <duration>     Most time to spend, retries included. Default 5m.
 
 The same photo and label twice is a rerun. After a lost answer it sends the same Idempotency-Key
@@ -179,7 +179,7 @@ Flags:
 
 const usageHelp = `Usage: lps usage [flags]
 
-Reads GET /v1/usage: the organization's limits, what it has used, starter signatures left,
+Reads GET /v1/usage: the organization id, limits, what it has used, starter signatures left,
 holds, and warnings. Reading usage spends nothing.
 
 Flags:
@@ -223,8 +223,8 @@ Flags:
 const statusHelp = `Usage: lps status [flags]
 
 Shows the API origin, which key is in use (its public start only), where it came from
-(LENS_PROOF_SIGN_API_KEY or the keychain), and checks it with the free GET /v1/usage.
-Exit 0 means the key works. Exit 3 means there is no usable key.
+(LENS_PROOF_SIGN_API_KEY or the keychain), the organization id, and checks the key with the
+free GET /v1/usage. Exit 0 means the key works. Exit 3 means there is no usable key.
 
 Flags:
   --json           Print one JSON object on stdout.
@@ -271,17 +271,20 @@ The key file holds your private key. It is never sent. Lose it and nobody can op
 records, Lens Proof included, so back it up. No file is ever replaced.
 
 Saving needs your organization to have storage turned on in the developer console. A record
-sealed with the organization id "local" is sealed again for --org as it is saved, so it gets
-another photo id there, which save prints. The record here does not change. When the API refuses
-one photo, save names it, goes on with the rest, and exits 5. Each copy is one request and the
-API takes 300 a minute, so give a large save more time, such as --timeout 1h.
+sealed with the organization id "local" is sealed again for your organization as it is saved,
+so it gets another photo id there, which save prints. The record here does not change. Without
+--org, save reads the organization id from GET /v1/usage; pass --org to override it or when
+talking to an older server. When the API refuses one photo, save names it, goes on with the
+rest, and exits 5. Each copy is one request and the API takes 300 a minute, so give a large
+save more time, such as --timeout 1h.
 
 Flags:
   --key-file <file>     The records key file. Default: the path in LPS_RECORDS_KEY. key answer,
                         seal and open need it, and save for "local" records. list uses it to
                         show who each copy is for.
   -o, --output <file>   A new file for seal, open and export.
-  --org <id>            Your organization id. For save: needed for "local" records. For seal:
+  --org <id>            Your organization id. For save: overrides the id from GET /v1/usage
+                        for "local" records (and is needed against an older server). For seal:
                         the id to seal for. Default "local", which opens and traces the same.
   --remote              For list, export and delete: work on the records saved with Lens Proof.
   --key-id <id>         For seal: refuse unless the key file has this key id.

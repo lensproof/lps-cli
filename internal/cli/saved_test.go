@@ -172,6 +172,9 @@ func newSavedHarness(t *testing.T) *savedHarness {
 		if strings.HasPrefix(r.path, "/v1/records") {
 			return h.cab.answer(r)
 		}
+		if r.path == "/v1/usage" {
+			return answered(map[string]any{"orgId": h.cab.org, "status": "approved"})
+		}
 		return h.tr.answer(r)
 	}
 	return h
@@ -370,10 +373,6 @@ func TestSaveSendsNothingUntilItsChecksPass(t *testing.T) {
 
 	h.sealed(newShot(2, toward(0.9)), "org_01TEST", "")
 	h.sealed(newShot(3, toward(0.9)), "local", label)
-	refused := h.do(exitUsage, "usage", "records", "save")
-	if message := refused["error"].(map[string]any)["message"].(string); !strings.Contains(message, "--org") {
-		t.Errorf("it does not say how: %s", message)
-	}
 	h.do(exitUsage, "usage", "records", "save", "--org", "local")
 	h.do(exitUsage, "usage", "records", "save", "--org", "org|1")
 	h.do(exitUsage, "usage", "records", "save", "extra", "--org", "org_01TEST")
@@ -383,13 +382,136 @@ func TestSaveSendsNothingUntilItsChecksPass(t *testing.T) {
 	keyFile := h.vars["LPS_RECORDS_KEY"]
 	delete(h.vars, "LPS_RECORDS_KEY")
 	h.do(exitUsage, "no_records_key", "records", "save", "--org", "org_01TEST")
+	// Even without --org, a missing records key is caught locally before asking /v1/usage.
+	h.do(exitUsage, "no_records_key", "records", "save")
 	h.vars["LPS_RECORDS_KEY"] = keyFile
 	delete(h.vars, "LENS_PROOF_SIGN_API_KEY")
 	h.do(exitAuth, "missing_api_key", "records", "save", "--org", "org_01TEST")
+	h.do(exitAuth, "missing_api_key", "records", "save")
 	h.vars["LENS_PROOF_SIGN_API_KEY"] = stubAuth
 	h.vars["LPS_RECORDS_DIR"] = "relative"
 	h.do(exitRefused, "records_folder_unusable", "records", "save", "--org", "org_01TEST")
 	quiet()
+}
+
+func TestSaveInfersOrgIDFromUsageForLocalRecords(t *testing.T) {
+	t.Run("local records infer orgId from GET /v1/usage when --org is omitted", func(t *testing.T) {
+		h := newSavedHarness(t)
+		shotA := newShot(1, toward(0.9))
+		name, _ := h.sealed(shotA, "local", label)
+		savedA := records.PhotoID(shotA.key, "org_01TEST")
+
+		m := h.do(exitOK, "", "records", "save")
+		photos := rows(t, m, "photos")
+		if photos[savedA] == nil || photos[savedA]["copies"] != 1.0 {
+			t.Fatalf("photos = %v", m)
+		}
+		if !slices.Equal(h.opened(savedA), []string{name}) {
+			t.Fatalf("saved copies = %v, want [%s]", h.opened(savedA), name)
+		}
+		reqs := h.api.requests()
+		if len(reqs) != 2 || reqs[0].path != "/v1/usage" || reqs[1].path != "/v1/records" {
+			t.Fatalf("requests = %v", reqs)
+		}
+	})
+
+	t.Run("explicit --org overrides and makes no /v1/usage call", func(t *testing.T) {
+		h := newSavedHarness(t)
+		h.sealed(newShot(2, toward(0.9)), "local", label)
+		h.do(exitOK, "", "records", "save", "--org", "org_01TEST")
+		if n := len(h.sentTo("/v1/usage")); n != 0 {
+			t.Fatalf("sent %d /v1/usage requests when --org was passed", n)
+		}
+	})
+
+	t.Run("older server without orgId falls back to asking for --org", func(t *testing.T) {
+		h := newSavedHarness(t)
+		h.sealed(newShot(3, toward(0.9)), "local", label)
+		h.instead = func(r got) (reply, bool) {
+			if r.path == "/v1/usage" {
+				return answered(map[string]any{"status": "approved"}), true
+			}
+			return reply{}, false
+		}
+		refused := h.do(exitUsage, "usage", "records", "save")
+		if message := refused["error"].(map[string]any)["message"].(string); !strings.Contains(message, "--org") {
+			t.Errorf("it does not say how: %s", message)
+		}
+		if len(h.sentTo("/v1/records")) != 0 {
+			t.Fatal("sent records despite missing orgId")
+		}
+	})
+
+	t.Run("usage errors stop before sending any record", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			rp   reply
+			exit int
+			code string
+		}{
+			{"unauthorized", reply{status: 401, code: "unauthorized"}, exitAuth, "unauthorized"},
+			{"captive portal html", reply{body: []byte("<html>login</html>")}, exitTryLater, "unexpected_response"},
+			{"malformed orgId local", answered(map[string]any{"orgId": "local", "status": "approved"}), exitTryLater, "unexpected_response"},
+			{"malformed orgId pipe", answered(map[string]any{"orgId": "org|1", "status": "approved"}), exitTryLater, "unexpected_response"},
+			{"malformed orgId whitespace", answered(map[string]any{"orgId": "org_01 bad", "status": "approved"}), exitTryLater, "unexpected_response"},
+			{"malformed orgId control", answered(map[string]any{"orgId": "org_01\x1b[2J", "status": "approved"}), exitTryLater, "unexpected_response"},
+			{"malformed orgId oversized", answered(map[string]any{"orgId": strings.Repeat("a", 256), "status": "approved"}), exitTryLater, "unexpected_response"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				h := newSavedHarness(t)
+				h.sealed(newShot(4, toward(0.9)), "local", label)
+				h.instead = func(r got) (reply, bool) {
+					return tc.rp, r.path == "/v1/usage"
+				}
+				h.do(tc.exit, tc.code, "records", "save")
+				if len(h.sentTo("/v1/records")) != 0 {
+					t.Fatal("sent records after /v1/usage failed")
+				}
+			})
+		}
+	})
+
+	t.Run("transient usage failure does not show a billed-signature hint", func(t *testing.T) {
+		h := newSavedHarness(t)
+		h.sealed(newShot(4, toward(0.9)), "local", label)
+		h.instead = func(r got) (reply, bool) {
+			return reply{status: 503, code: "service_unavailable"}, r.path == "/v1/usage"
+		}
+		m := h.do(exitTryLater, "service_unavailable", "records", "save")
+		if hint, _ := m["error"].(map[string]any)["hint"].(string); strings.Contains(hint, "Idempotency-Key") || strings.Contains(hint, "billed") {
+			t.Fatalf("unexpected billed hint on /v1/usage failure: %q", hint)
+		}
+	})
+
+	t.Run("unopenable local records fail locally without asking /v1/usage", func(t *testing.T) {
+		h := newSavedHarness(t)
+		stranger, _ := records.NewKey()
+		h.keepSealed(stranger, h.trace(newShot(7, toward(0.9)), "local"), "local", "")
+		delete(h.vars, "LENS_PROOF_SIGN_API_KEY")
+		h.do(exitRefused, "record_other_key", "records", "save")
+		if n := len(h.api.requests()); n != 0 {
+			t.Fatalf("sent %d requests when no local record opened", n)
+		}
+	})
+
+	t.Run("if the inferred orgId is refused, save stops after the first photo", func(t *testing.T) {
+		h := newSavedHarness(t)
+		h.sealed(newShot(5, toward(0.9)), "local", label)
+		h.sealed(newShot(6, toward(0.5)), "local", label)
+		h.instead = func(r got) (reply, bool) {
+			if r.path == "/v1/usage" {
+				return answered(map[string]any{"orgId": "org_WRONG", "status": "approved"}), true
+			}
+			return reply{}, false
+		}
+		m := h.do(exitRefused, "invalid_record_request", "records", "save")
+		if n := len(h.sentTo("/v1/records")); n != 1 {
+			t.Fatalf("sent %d record requests, want 1 (stop on inferred org mismatch)", n)
+		}
+		if hint, _ := m["error"].(map[string]any)["hint"].(string); strings.HasPrefix(hint, "Check --org:") {
+			t.Fatalf("misleading hint when --org was not passed: %q", hint)
+		}
+	})
 }
 
 // Records already sealed for an organization go up as they are, so they need no key file.

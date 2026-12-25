@@ -113,20 +113,28 @@ func ID(origin string, data []byte) string {
 // Open uses dir, creating it readable by this user only when it does not exist, and removes
 // entries untouched for PruneAfter.
 func Open(dir string, now func() time.Time) (*Journal, error) {
-	if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {
+	fi, err := os.Lstat(dir)
+	if errors.Is(err, fs.ErrNotExist) {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return nil, err
 		}
 		if err := os.Chmod(dir, 0o700); err != nil {
 			return nil, err
 		}
+		if fi, err = os.Lstat(dir); err != nil {
+			return nil, err
+		}
 	} else if err != nil {
 		return nil, err
-	} else if fi, _ := os.Stat(dir); !fi.IsDir() {
+	}
+	switch {
+	case !fi.IsDir():
 		return nil, fmt.Errorf("%s is not a folder", dir)
-	} else if runtime.GOOS != "windows" && fi.Mode().Perm()&0o022 != 0 {
+	case runtime.GOOS != "windows" && fi.Mode().Perm()&0o022 != 0:
 		// Another user could plant entries or symlinks in a shared folder.
 		return nil, fmt.Errorf("%s can be written by other users; use a folder only you can write", dir)
+	case runtime.GOOS != "windows" && !ownedByMe(fi):
+		return nil, fmt.Errorf("%s belongs to another user; use a folder of your own", dir)
 	}
 	j := &Journal{dir: dir, now: now}
 	j.prune()

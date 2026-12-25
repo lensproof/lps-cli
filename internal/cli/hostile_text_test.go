@@ -20,14 +20,35 @@ func assertTerminalSafe(t *testing.T, name, out string) {
 }
 
 func TestHumanOutputDropsHostileServerText(t *testing.T) {
-	t.Run("usage warnings from the body", func(t *testing.T) {
-		api := newAPI(t, reply{body: []byte(`{"status":"approved","warnings":["` + jsonEscape(hostile) + `"]}`)})
+	t.Run("usage warnings and orgId from the body", func(t *testing.T) {
+		body := []byte(`{"orgId":"` + jsonEscape(hostile) + `","status":"approved","warnings":["` + jsonEscape(hostile) + `"]}`)
+		onlyCtrl := []byte(`{"orgId":"\u001b\u0007\u202e\u009b","status":"approved","warnings":[]}`)
+		api := newAPI(t, reply{body: body}, reply{body: body}, reply{body: body}, reply{body: onlyCtrl}, reply{body: onlyCtrl})
 		h := newHarness(t, api)
 		if code := h.run("usage"); code != 0 {
-			t.Fatalf("exit %d: %s", code, h.stderr.String())
+			t.Fatalf("usage exit %d: %s", code, h.stderr.String())
 		}
-		assertTerminalSafe(t, "stdout", h.stdout.String())
-		assertTerminalSafe(t, "stderr", h.stderr.String())
+		assertTerminalSafe(t, "usage stdout", h.stdout.String())
+		assertTerminalSafe(t, "usage stderr", h.stderr.String())
+		if code := h.run("status"); code != 0 {
+			t.Fatalf("status exit %d: %s", code, h.stderr.String())
+		}
+		assertTerminalSafe(t, "status stdout", h.stdout.String())
+		assertTerminalSafe(t, "status stderr", h.stderr.String())
+		lh, _ := loginHarness(t, api)
+		lh.stdin = loginKey + "\n"
+		if code := lh.run("login", "--with-key"); code != 0 {
+			t.Fatalf("login exit %d: %s", code, lh.stderr.String())
+		}
+		assertTerminalSafe(t, "login stdout", lh.stdout.String())
+		assertTerminalSafe(t, "login stderr", lh.stderr.String())
+		// An orgId made only of stripped control characters must not print an empty Organization line.
+		if code := h.run("usage"); code != 0 || strings.Contains(h.stdout.String(), "Organization:") {
+			t.Fatalf("control-only usage: exit %d, stdout %q", code, h.stdout.String())
+		}
+		if code := h.run("status"); code != 0 || strings.Contains(h.stdout.String(), "Organization:") {
+			t.Fatalf("control-only status: exit %d, stdout %q", code, h.stdout.String())
+		}
 	})
 	t.Run("X-Lens-Warnings and X-Request-Id on a signed file", func(t *testing.T) {
 		api := newAPI(t, reply{body: signedJPEG, headers: map[string]string{"X-Lens-Warnings": "\u202eevil", "X-Request-Id": "r\u202eid\u009b"}})

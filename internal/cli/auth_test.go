@@ -248,3 +248,70 @@ func TestLoginSavesOnlyAfterARealUsageAnswer(t *testing.T) {
 		t.Fatalf("exit %d, saved %v: %s", code, kr.items, h.stdout.String())
 	}
 }
+
+func TestStatusAndLoginReportOrgIDWhenPresentAndFallBackWhenAbsent(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		body      string
+		wantOrgID string
+	}{
+		{"approved with orgId", `{"orgId":"org_01TEST","status":"approved"}`, "org_01TEST"},
+		{"trial with orgId", `{"orgId":"org_01TRIAL","status":"trial","starterRemaining":5}`, "org_01TRIAL"},
+		{"older server without orgId", `{"status":"approved"}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api := newAPI(t, reply{body: []byte(tc.body)}, reply{body: []byte(tc.body)}, reply{body: []byte(tc.body)}, reply{body: []byte(tc.body)})
+			h := newHarness(t, api)
+			if code := h.run("status", "--json"); code != 0 {
+				t.Fatalf("status --json exit %d: %s", code, h.stdout.String())
+			}
+			m := h.json()
+			got, has := m["orgId"]
+			if tc.wantOrgID == "" {
+				if has {
+					t.Fatalf("status --json unexpectedly included orgId: %v", m)
+				}
+			} else if got != tc.wantOrgID {
+				t.Fatalf("status --json orgId = %v, want %q", got, tc.wantOrgID)
+			}
+
+			if code := h.run("status"); code != 0 {
+				t.Fatalf("status exit %d: %s", code, h.stderr.String())
+			}
+			if tc.wantOrgID == "" {
+				if strings.Contains(h.stdout.String(), "Organization:") {
+					t.Fatalf("status printed Organization without orgId: %q", h.stdout.String())
+				}
+			} else if !strings.Contains(h.stdout.String(), "Organization: "+tc.wantOrgID) {
+				t.Fatalf("status stdout missing orgId %q: %q", tc.wantOrgID, h.stdout.String())
+			}
+
+			lh, _ := loginHarness(t, api)
+			lh.stdin = loginKey + "\n"
+			if code := lh.run("login", "--with-key", "--json"); code != 0 {
+				t.Fatalf("login --json exit %d: %s", code, lh.stdout.String())
+			}
+			lm := lh.json()
+			gotLogin, hasLogin := lm["orgId"]
+			if tc.wantOrgID == "" {
+				if hasLogin {
+					t.Fatalf("login --json unexpectedly included orgId: %v", lm)
+				}
+			} else if gotLogin != tc.wantOrgID {
+				t.Fatalf("login --json orgId = %v, want %q", gotLogin, tc.wantOrgID)
+			}
+
+			lh.stdin = loginKey + "\n"
+			if code := lh.run("login", "--with-key"); code != 0 {
+				t.Fatalf("login human exit %d: %s", code, lh.stderr.String())
+			}
+			if tc.wantOrgID == "" {
+				if strings.Contains(lh.stderr.String(), "Organization:") {
+					t.Fatalf("login printed Organization without orgId: %q", lh.stderr.String())
+				}
+			} else if !strings.Contains(lh.stderr.String(), "Organization: "+tc.wantOrgID) {
+				t.Fatalf("login stderr missing orgId %q: %q", tc.wantOrgID, lh.stderr.String())
+			}
+		})
+	}
+}
