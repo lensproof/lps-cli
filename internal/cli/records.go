@@ -1,11 +1,13 @@
 package cli
 
-// lps records works on the records key file, on the records kept on this computer, and, with
-// save and --remote, on those saved with Lens Proof (saved.go). Nothing else sends anything,
-// and none of it prints a photo key, a private key, or a copy's name.
+// lps records works on the records key file, on the records kept on this computer (rotate.go
+// moves those to another key), and, with save and --remote, on those saved with Lens Proof
+// (saved.go). Nothing else sends anything, and none of it prints a photo key, a private key,
+// or a copy's name.
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -29,8 +31,8 @@ const (
 )
 
 type recordsFlags struct {
-	output, org, keyID, keyFile string
-	yes, remote                 bool
+	output, org, keyID, keyFile, toKey string
+	yes, remote                        bool
 }
 
 // recordsActions are the flags each action takes, besides --json and --timeout.
@@ -46,6 +48,7 @@ var recordsActions = map[string]struct {
 	"save":       {0, []string{"org", "key-file"}},
 	"export":     {0, []string{"o", "output", "remote"}},
 	"delete":     {1, []string{"yes", "remote"}},
+	"rotate":     {0, []string{"key-file", "to-key"}},
 }
 
 func runRecords(ctx context.Context, c *cmd, args []string) (map[string]any, *failure) {
@@ -56,6 +59,7 @@ func runRecords(ctx context.Context, c *cmd, args []string) (map[string]any, *fa
 	set.StringVar(&rf.org, "org", "", "")
 	set.StringVar(&rf.keyID, "key-id", "", "")
 	set.StringVar(&rf.keyFile, "key-file", "", "")
+	set.StringVar(&rf.toKey, "to-key", "", "")
 	set.BoolVar(&rf.yes, "yes", false, "")
 	set.BoolVar(&rf.remote, "remote", false, "")
 	pos, f, helped := parseArgs(c, set, args, recordsHelp)
@@ -129,6 +133,8 @@ func runRecords(ctx context.Context, c *cmd, args []string) (map[string]any, *fa
 		return c.recordsSave(ctx, rf, store)
 	case "export":
 		return c.recordsExport(rf, store)
+	case "rotate":
+		return c.recordsRotate(ctx, rf, store)
 	}
 	return c.recordsDelete(ctx, rf, store, rest[0])
 }
@@ -160,15 +166,43 @@ func storeFailure(err error) *failure {
 		hint("Set " + recordsDirEnv + " to an absolute path of a folder you can write to.")
 }
 
-// recordsKey loads the key named by --key-file or LPS_RECORDS_KEY, or nil when neither is set.
-func (c *cmd) recordsKey(rf recordsFlags) (*records.Key, *failure) {
-	path := rf.keyFile
-	if path == "" {
-		path = c.env.Getenv(recordsKeyEnv)
+// lockStore takes a lock on the whole records folder with take, and says that it waits. When
+// --timeout runs out first, the records are busy: busy says who has them, and left what that
+// means for this command.
+func (c *cmd) lockStore(ctx context.Context, take func(context.Context, func()) (func(), error), waiting, busy, left string) (func(), *failure) {
+	unlock, err := take(ctx, func() { c.note(waiting) })
+	switch {
+	case err == nil:
+		return unlock, nil
+	case errors.Is(err, context.DeadlineExceeded):
+		return nil, fail(exitTryLater, "records_busy", busy+" "+left).hint("Run the same command again when it has finished.")
+	case errors.Is(err, context.Canceled):
+		return nil, fail(exitTryLater, "interrupted", "Stopped while waiting for the records. "+left)
 	}
+	return nil, storeFailure(err)
+}
+
+// shareStore keeps lps records rotate out until the returned unlock is called.
+func (c *cmd) shareStore(ctx context.Context, store records.Store, left string) (func(), *failure) {
+	return c.lockStore(ctx, store.ShareStore, "Waiting for lps records rotate to finish.", "lps records rotate is still changing these records.", left)
+}
+
+// keyPath is the key file named by --key-file or else LPS_RECORDS_KEY, or "".
+func (c *cmd) keyPath(rf recordsFlags) string {
+	return cmp.Or(rf.keyFile, c.env.Getenv(recordsKeyEnv))
+}
+
+// recordsKey loads the key file of keyPath, or nil when there is none.
+func (c *cmd) recordsKey(rf recordsFlags) (*records.Key, *failure) {
+	path := c.keyPath(rf)
 	if path == "" {
 		return nil, nil
 	}
+	return loadKey(path)
+}
+
+// loadKey reads the private key file at path, and words why it cannot be used.
+func loadKey(path string) (*records.Key, *failure) {
 	key, err := records.LoadKey(path)
 	switch {
 	case errors.Is(err, records.ErrKeyFileShared):
@@ -211,7 +245,7 @@ func writeNew(path string, data []byte) *failure {
 func outputFailure(path string, err error) *failure {
 	switch {
 	case errors.Is(err, fs.ErrExist):
-		return fail(exitRefused, "output_exists", path+" already exists, and lps records never replaces a file.").hint("Pass a path that does not exist.")
+		return fail(exitRefused, "output_exists", path+" already exists, and lps records never writes over a file you name.").hint("Pass a path that does not exist.")
 	case err != nil:
 		return fail(exitRefused, "output_unwritable", fmt.Sprintf("Cannot write %s: %v.", path, unwrapPathErr(err))).hint("Pass a path in a folder that exists and that you can write to.")
 	}
@@ -462,6 +496,12 @@ func (c *cmd) recordsDelete(ctx context.Context, rf recordsFlags, store records.
 			return map[string]any{"action": "delete", "photoId": photoID, "deleted": false, "_stderr": "Nothing was deleted.\n"}, nil
 		}
 	}
+	// A rotation running beside this could put a file back after it was deleted.
+	unlock, f := c.shareStore(ctx, store, "Nothing was deleted.")
+	if f != nil {
+		return nil, f
+	}
+	defer unlock()
 	deleted, err := store.Delete(photoID)
 	if err != nil {
 		return nil, storeFailure(err)

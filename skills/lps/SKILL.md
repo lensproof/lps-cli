@@ -61,6 +61,9 @@ A lead and a "none" are answers, so their JSON has `"ok": true`. Read `verdict` 
   makes it with `lps records key new`, and runs the commands that use it in their own terminal:
   `lps copy`, `lps trace` and `lps records` when `LPS_RECORDS_KEY` or `--key-file <file>` names it.
   Give them the command to run.
+- Never run `lps records rotate`. It reads two private key files and seals the records on this computer
+  to the new one, so only the person runs it. Never delete an old key file: saved records, exports and
+  backups can still need it.
 - Add `--plain-record` only when the person asks for it. It keeps the record and the label
   unsealed on this computer.
 - Never print, log, or commit a trace record, or the `name` or `unconfirmedName` that a trace
@@ -89,8 +92,9 @@ Branch on `error.code`. Full guide: `lps help troubleshooting`.
 - `no_records_key`, `key_file_unreadable`, `key_file_shared`: no usable records key. Ask the person to name the key file or fix it. Do not switch to `--plain-record` on your own.
 - `record_not_found`: exit 5. There is no trace record to work with. Tell the person.
 - `record_other_key`, `record_does_not_open`, `record_unreadable`: exit 5. The records do not open with this key file. Ask the person which one they were sealed to.
+- `records_busy`: exit 6. `lps records rotate` and another command need the records folder at the same time. Rerun later.
 - `storage_not_enabled`: exit 5. An organization admin has to turn storage on. Never do that for them.
-- `sealing_key_changed`, `photo_not_found`, `record_limit_reached`: exit 5 from `lps records save`. Report `photos` and `skipped`, and keep the records on this computer.
+- `sealing_key_changed`, `photo_not_found`, `record_limit_reached`: exit 5 from `lps records save`. Report `photos` and `skipped`, and keep the records on this computer. For `sealing_key_changed`, tell the person that `lps records rotate` can seal them to the current key.
 - `invalid_record_request`: exit 5. Check `--org <id>`: it must be the organization of the API key.
 - `confirmation_needed`: exit 2. Nothing was deleted. Ask the person before `--yes`.
 - `identity_key_unusable`, `identity_certificate_expired`: exit 4. Stop the whole batch and tell the person; an organization admin must fix the identity before any file can sign.

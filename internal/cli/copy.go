@@ -106,6 +106,13 @@ func runCopy(ctx context.Context, c *cmd, args []string) (map[string]any, *failu
 	fileDigest := hexenc.EncodeToString(digest[:])
 	ctx, cancel := context.WithTimeout(ctx, co.timeout)
 	defer cancel()
+	// Held to the end: a rotation between the send and the read back of the record it keeps
+	// would leave a billed copy unwritten.
+	release, f := c.shareStore(ctx, store, "Nothing was sent.")
+	if f != nil {
+		return nil, f
+	}
+	defer release()
 	// A new photo's key comes with its first answer, so a second copy of it waits for that.
 	unlock, err := store.Lock(ctx, fileDigest, func() { c.note("Waiting for another lps copy of this photo.") })
 	switch {
@@ -373,9 +380,14 @@ func hasLabel(store records.Store, key *records.Key, ids []string, label string)
 			text := e.PlainLabel
 			if e.Label != nil && key != nil {
 				opened, err := key.OpenLabel(*e.Label)
-				// A label sealed to another key is not this caller's. One that is damaged may be this one.
-				if err != nil && !errors.Is(err, records.ErrOtherKey) {
-					return openFailure(err)
+				// A label that does not open may be this one, so nothing is sent. One sealed to
+				// another key is what a rotation that stopped half way leaves.
+				if err != nil {
+					f := openFailure(err)
+					if errors.Is(err, records.ErrOtherKey) {
+						f.hint("If lps records rotate was stopped, run it again until it exits 0. To make a copy without this check, add --new-copy. That is billed.")
+					}
+					return f
 				}
 				text = opened
 			}

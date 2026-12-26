@@ -17,7 +17,7 @@ import (
 )
 
 // Store is the folder of records on this computer. Folders are 0700 and files 0600, a file is
-// there whole or not at all, and nothing is ever replaced or deleted by age.
+// there whole or not at all, nothing is deleted by age, and only Rotate replaces a file.
 //
 //	<photoId>/photo.json             the sealed fingerprint and picture
 //	<photoId>/<copyId>.json          a sealed copy name
@@ -27,6 +27,7 @@ import (
 //	<photoId>/<copyId>.plain.label
 //	index/<sha256 of a file>/<photoId>   every id that file's records are kept under
 //	locks/<sha256 of a file>
+//	locks/store                          the lock on the whole folder
 type Store struct{ Dir string }
 
 // Label is who a copy is for, sealed to the records key. It is never part of a Record.
@@ -115,27 +116,59 @@ func ReadFile(path string) ([]byte, error) {
 // WriteNewFile writes a new file that only its owner can read, whole or not at all. It never
 // replaces a file or follows a symlink: the error is then fs.ErrExist.
 func WriteNewFile(path string, data []byte) (err error) {
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".tmp-*")
+	tmp, err := writeTemp(filepath.Dir(path), data)
 	if err != nil {
 		return err
 	}
-	defer os.Remove(tmp.Name())
-	// The umask can only have removed bits, and the owner needs to read the file back.
-	_, writeErr := tmp.Write(data)
-	if err := errors.Join(writeErr, tmp.Chmod(0o600), tmp.Sync(), tmp.Close()); err != nil {
-		return err
-	}
+	defer os.Remove(tmp)
 	// A hard link refuses to replace. Some file systems have none, so check and rename there.
-	if err := os.Link(tmp.Name(), path); err != nil {
+	if err := os.Link(tmp, path); err != nil {
 		if errors.Is(err, fs.ErrExist) {
 			return err
 		}
 		if _, statErr := os.Lstat(path); statErr == nil {
 			return &fs.PathError{Op: "create", Path: path, Err: fs.ErrExist}
 		}
-		if err := os.Rename(tmp.Name(), path); err != nil {
+		if err := os.Rename(tmp, path); err != nil {
 			return err
 		}
+	}
+	return syncDir(filepath.Dir(path))
+}
+
+// writeTemp writes a synced file in dir that only its owner can read, and gives its name. The
+// caller moves it into place or removes it.
+func writeTemp(dir string, data []byte) (string, error) {
+	tmp, err := os.CreateTemp(dir, ".tmp-*")
+	if err != nil {
+		return "", err
+	}
+	// The umask can only have removed bits, and the owner needs to read the file back.
+	_, writeErr := tmp.Write(data)
+	if err := errors.Join(writeErr, tmp.Chmod(0o600), tmp.Sync(), tmp.Close()); err != nil {
+		os.Remove(tmp.Name())
+		return "", err
+	}
+	return tmp.Name(), nil
+}
+
+// replaceFile puts data where the file at path is, in one step, and only once what is on disk
+// passes check. Until then, and whenever it fails, the file at path is as it was.
+func replaceFile(path string, data []byte, check func(written []byte) error) error {
+	tmp, err := writeTemp(filepath.Dir(path), data)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp) // gone already once it is renamed
+	written, err := ReadFile(tmp)
+	if err != nil {
+		return err
+	}
+	if err := check(written); err != nil {
+		return fmt.Errorf("%s was not replaced, because what was written does not read back: %w", path, err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return err
 	}
 	return syncDir(filepath.Dir(path))
 }
@@ -353,7 +386,25 @@ func (s Store) Lock(ctx context.Context, digest string, waiting func()) (unlock 
 	if !digestPattern.MatchString(digest) {
 		return nil, fmt.Errorf("%q is not a SHA-256", digest)
 	}
-	path := filepath.Join(s.Dir, "locks", digest)
+	return s.flock(ctx, digest, syscall.LOCK_EX, waiting)
+}
+
+// storeLock is the lock on the whole store. No file's lock has this name: theirs are 64 hex digits.
+const storeLock = "store"
+
+// ShareStore waits until no Rotate holds the store, beside any number of other sharers. A copy
+// and a delete share it, because Rotate replaces every sealed file under them.
+func (s Store) ShareStore(ctx context.Context, waiting func()) (unlock func(), err error) {
+	return s.flock(ctx, storeLock, syscall.LOCK_SH, waiting)
+}
+
+// HoldStore waits until nothing else holds the store, for Rotate.
+func (s Store) HoldStore(ctx context.Context, waiting func()) (unlock func(), err error) {
+	return s.flock(ctx, storeLock, syscall.LOCK_EX, waiting)
+}
+
+func (s Store) flock(ctx context.Context, name string, how int, waiting func()) (unlock func(), err error) {
+	path := filepath.Join(s.Dir, "locks", name)
 	if err := s.private("locks"); err != nil {
 		return nil, err
 	}
@@ -365,7 +416,7 @@ func (s Store) Lock(ctx context.Context, digest string, waiting func()) (unlock 
 		return nil, err
 	}
 	for first := true; ; first = false {
-		switch err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); {
+		switch err := syscall.Flock(int(f.Fd()), how|syscall.LOCK_NB); {
 		case err == nil:
 			return func() { f.Close() }, nil
 		case !errors.Is(err, syscall.EWOULDBLOCK):
