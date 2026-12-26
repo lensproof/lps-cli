@@ -497,6 +497,33 @@ func TestRotateOfNoFolderMakesNone(t *testing.T) {
 	}
 }
 
+// A records folder that is a link to a disk that is not there is not an empty one: saying so
+// would let the old key be thrown away.
+func TestRotateOfAFolderItCannotReachIsNotDone(t *testing.T) {
+	h := newRotateHarness(t)
+	away, link := filepath.Join(h.dir, "unmounted", "records"), filepath.Join(h.dir, "records-link")
+	if err := os.Symlink(away, link); err != nil {
+		t.Fatal(err)
+	}
+	h.vars["LPS_RECORDS_DIR"] = link
+	h.rotate(exitRefused, "records_folder_unusable")
+	if _, err := os.Lstat(filepath.Dir(away)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal("a folder was made")
+	}
+
+	// A link to a folder that is there is that folder.
+	h.vars["LPS_RECORDS_DIR"] = h.store.Dir
+	h.add(h.key, "Ana")
+	there := filepath.Join(h.dir, "records-there")
+	if err := os.Symlink(h.store.Dir, there); err != nil {
+		t.Fatal(err)
+	}
+	h.vars["LPS_RECORDS_DIR"] = there
+	if got := counts(t, h.rotate(exitOK, "")); got != [4]float64{1, 1, 0, 0} {
+		t.Fatalf("counts %v", got)
+	}
+}
+
 func noticesOf(m map[string]any) (all []string) {
 	notices, _ := m["notices"].([]any)
 	for _, note := range notices {

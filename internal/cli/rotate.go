@@ -42,8 +42,9 @@ func (c *cmd) recordsRotate(ctx context.Context, rf recordsFlags, store records.
 		return nil, fail(exitUsage, "usage", "--to-key holds the same key as the old one, key id "+to.ID()+". Nothing was changed.").
 			hint("Pass the old key file with --key-file, and the new one with --to-key.")
 	}
-	// Looked for before the lock, which would make the folder.
-	if _, err := os.Stat(store.Dir); errors.Is(err, fs.ErrNotExist) {
+	// Looked for before the lock, which would make the folder. A link that leads nowhere, as to a
+	// disk that is not mounted, is not a missing folder: the lock fails on it.
+	if _, err := os.Lstat(store.Dir); errors.Is(err, fs.ErrNotExist) {
 		c.note("No records in " + store.Dir + ".")
 		return rotateAnswer(store.Dir, from, to, records.Rotation{}), nil
 	}
