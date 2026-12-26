@@ -196,16 +196,8 @@ func (k *Key) Seal(orgID string, t Trace, firstCopy bool) (Record, error) {
 	}
 	r := Record{Version: Version, OrgID: orgID, PhotoID: PhotoID(p.photoKey, orgID), CopyID: CopyID(p.photoKey, p.name)}
 	if firstCopy {
-		r.KeyID, r.Suite = k.ID(), Suite
-		seal := func(kind string, plaintext []byte) (string, error) {
-			envelope, err := k.hpkeSeal([]byte(label), envelopeAAD(orgID, r.KeyID, r.PhotoID, kind), plaintext)
-			return base64.StdEncoding.EncodeToString(envelope), err
-		}
-		if r.Index, err = seal("index", p.index); err != nil {
-			return Record{}, err
-		}
 		photo := append(append([]byte{hasKey}, p.photoKey...), p.picture...)
-		if r.Photo, err = seal("photo", photo); err != nil {
+		if err := k.sealPhoto(&r, p.index, photo); err != nil {
 			return Record{}, err
 		}
 	}
@@ -215,6 +207,21 @@ func (k *Key) Seal(orgID string, t Trace, firstCopy bool) (Record, error) {
 	}
 	r.Copy = base64.StdEncoding.EncodeToString(aead.Seal(nil, nil, p.name, copyAAD(orgID, r.PhotoID, r.CopyID)))
 	return r, nil
+}
+
+// sealPhoto seals a photo's two envelopes into r, whose ids are set, and names this key in it.
+func (k *Key) sealPhoto(r *Record, index, photo []byte) error {
+	r.KeyID, r.Suite = k.ID(), Suite
+	seal := func(kind string, plaintext []byte) (string, error) {
+		envelope, err := k.hpkeSeal([]byte(label), envelopeAAD(r.OrgID, r.KeyID, r.PhotoID, kind), plaintext)
+		return base64.StdEncoding.EncodeToString(envelope), err
+	}
+	var err error
+	if r.Index, err = seal("index", index); err != nil {
+		return err
+	}
+	r.Photo, err = seal("photo", photo)
+	return err
 }
 
 func (k *Key) open(kind, orgID, keyID, photoID, sealed string) ([]byte, error) {
@@ -238,41 +245,50 @@ func (k *Key) check(r Record) error {
 
 // OpenIndex opens a photo's fingerprint.
 func (k *Key) OpenIndex(r Record) (Index, error) {
-	var index Index
+	_, index, err := k.openIndex(r)
+	return index, err
+}
+
+// openIndex also gives the bytes as they were sealed.
+func (k *Key) openIndex(r Record) (opened []byte, index Index, err error) {
 	if err := k.check(r); err != nil {
-		return index, err
+		return nil, Index{}, err
 	}
-	plaintext, err := k.open("index", r.OrgID, r.KeyID, r.PhotoID, r.Index)
-	if err != nil {
-		return index, err
+	if opened, err = k.open("index", r.OrgID, r.KeyID, r.PhotoID, r.Index); err != nil {
+		return nil, Index{}, err
 	}
-	if err := json.Unmarshal(plaintext, &index); err != nil {
-		return Index{}, fmt.Errorf("the opened fingerprint is not readable: %w", err)
+	if err := json.Unmarshal(opened, &index); err != nil {
+		return nil, Index{}, fmt.Errorf("the opened fingerprint is not readable: %w", err)
 	}
-	return index, nil
+	return opened, index, nil
 }
 
 // OpenPhoto opens a photo's reference picture and key. The key is nil for a photo with no
 // marked copies.
 func (k *Key) OpenPhoto(r Record) (photoKey, picture []byte, err error) {
+	_, photoKey, picture, err = k.openPhoto(r)
+	return photoKey, picture, err
+}
+
+// openPhoto also gives the bytes as they were sealed.
+func (k *Key) openPhoto(r Record) (opened, photoKey, picture []byte, err error) {
 	if err := k.check(r); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	opened, err := k.open("photo", r.OrgID, r.KeyID, r.PhotoID, r.Photo)
-	if err != nil {
-		return nil, nil, err
+	if opened, err = k.open("photo", r.OrgID, r.KeyID, r.PhotoID, r.Photo); err != nil {
+		return nil, nil, nil, err
 	}
 	switch {
 	case len(opened) > 1+secretBytes && opened[0] == hasKey:
 		// The id comes from the key, and anyone with the public key could seal another pair.
 		if PhotoID(opened[1:1+secretBytes], r.OrgID) != r.PhotoID {
-			return nil, nil, ErrDoesNotOpen
+			return nil, nil, nil, ErrDoesNotOpen
 		}
-		return opened[1 : 1+secretBytes], opened[1+secretBytes:], nil
+		return opened, opened[1 : 1+secretBytes], opened[1+secretBytes:], nil
 	case len(opened) > 1 && opened[0] == noKey:
-		return nil, opened[1:], nil
+		return opened, nil, opened[1:], nil
 	}
-	return nil, nil, errors.New("the opened picture is not in a form this lps knows")
+	return nil, nil, nil, errors.New("the opened picture is not in a form this lps knows")
 }
 
 // OpenCopy opens one copy's name, as POST /v1/traces takes it, with the photo's key.
