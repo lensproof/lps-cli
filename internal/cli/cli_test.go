@@ -130,6 +130,8 @@ type harness struct {
 	stdin    string
 	stdinTTY bool
 	secret   func(ctx context.Context, prompt string) (string, error)
+	// ctx is what a signal ends; Background when nil.
+	ctx context.Context
 }
 
 func newHarness(t *testing.T, api *fakeAPI) *harness {
@@ -161,7 +163,11 @@ func (h *harness) run(args ...string) int {
 	if sleep == nil {
 		sleep = func(ctx context.Context, d time.Duration) error { return ctx.Err() }
 	}
-	return Run(context.Background(), args, Env{
+	ctx := h.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return Run(ctx, args, Env{
 		Getenv:     func(k string) string { return h.vars[k] },
 		Now:        func() time.Time { return h.now },
 		Sleep:      sleep,

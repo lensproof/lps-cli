@@ -266,9 +266,15 @@ None prints a photo key, a private key, or a copy's name.
   lps records delete <photoId>                           Delete one photo's records on this
                                                          computer. --remote deletes the saved
                                                          ones instead. Asks first.
+  lps records rotate --to-key <new key file>             Seal the records here again, from your
+                                                         old key to a new one. Safe to run again.
 
 The key file holds your private key. It is never sent. Lose it and nobody can open your sealed
-records, Lens Proof included, so back it up. No file is ever replaced.
+records, Lens Proof included, so back it up. No key file is ever replaced.
+
+rotate sends nothing. It replaces each sealed photo record and label here, one at a time, and only
+once the new file opens with the new key. It exits 0 only when all of them do. Photos already
+saved with Lens Proof stay on the old key, so keep the old key file.
 
 Saving needs your organization to have storage turned on in the developer console. A record
 sealed with the organization id "local" is sealed again for your organization as it is saved,
@@ -281,7 +287,8 @@ save more time, such as --timeout 1h.
 Flags:
   --key-file <file>     The records key file. Default: the path in LPS_RECORDS_KEY. key answer,
                         seal and open need it, and save for "local" records. list uses it to
-                        show who each copy is for.
+                        show who each copy is for. For rotate: the old key file.
+  --to-key <file>       For rotate: the new key file.
   -o, --output <file>   A new file for seal, open and export.
   --org <id>            Your organization id. For save: overrides the id from GET /v1/usage
                         for "local" records (and is needed against an older server). For seal:
@@ -291,6 +298,7 @@ Flags:
   --yes                 For delete: do not ask. Needed with --json, or when there is no terminal.
   --json                Print one JSON object on stdout. For save, "photos" lists what is saved,
                         "skipped" the photos the API refused, each with its "code", and
-                        "plainLeftOut" counts the plain records that stayed here.
+                        "plainLeftOut" counts the plain records that stayed here. For rotate,
+                        "skipped" lists what it could not seal again, and it then exits 5.
   --timeout <duration>  Most time to spend, retries included. Default 5m.
 `
