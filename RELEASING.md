@@ -37,7 +37,7 @@ Go module proxy. Before the first push of a change, and again before the tag:
    `brew install`, `brew test` and commit, as its README says. Until then, `brew install` and
    `brew upgrade` keep installing the previous release, security fixes included.
 
-4. **Bump the Sign docs test.** In the Sign web repo, `.github/workflows/ci.yml` pins one lps
+4. **Bump the Sign docs test.** In the Sign web repo, `scripts/ci-script-tests.sh` pins one lps
    release for `tests/scripts/cli-snippet.test.mjs`: set `LPS_VERSION` and `LPS_SHA256` (the
    `linux_amd64` line of `checksums.txt`) together.
 
