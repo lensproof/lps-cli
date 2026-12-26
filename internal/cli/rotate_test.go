@@ -481,20 +481,37 @@ func TestRotateChecksItsKeysBeforeItTouchesTheFolder(t *testing.T) {
 	}
 }
 
-func TestRotateOfNoFolderMakesNone(t *testing.T) {
+// A mistyped folder, or a disk that is not mounted, looks like a folder with nothing in it. Exit 0
+// there would say that the records are on the new key.
+func TestRotateThatFindsNoSealedRecordsIsNotDone(t *testing.T) {
 	h := newRotateHarness(t)
 	parent := filepath.Join(h.dir, "nowhere")
-	h.vars["LPS_RECORDS_DIR"] = filepath.Join(parent, "records")
-	m := h.rotate(exitOK, "")
-	if counts(t, m) != [4]float64{} || !strings.Contains(strings.Join(noticesOf(m), " "), "No records in ") {
+	missing := filepath.Join(parent, "records")
+	h.vars["LPS_RECORDS_DIR"] = missing
+	m := h.rotate(exitRefused, "record_not_found")
+	if message, _ := failureOf(m); counts(t, m) != [4]float64{} || !strings.Contains(message, missing) {
 		t.Fatalf("%v", m)
-	}
-	if code := h.run("records", "rotate", "--to-key", h.nextFile); code != exitOK || !strings.Contains(h.stderr.String(), "No records in ") {
-		t.Fatalf("exit %d, %q", code, h.stderr.String())
 	}
 	if _, err := os.Stat(parent); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatal("a folder was made")
 	}
+
+	h.vars["LPS_RECORDS_DIR"] = h.store.Dir
+	if err := os.MkdirAll(h.store.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	h.rotate(exitRefused, "record_not_found")
+	if err := h.store.AddPlain(h.trace); err != nil {
+		t.Fatal(err)
+	}
+	if got := counts(t, h.rotate(exitRefused, "record_not_found")); got != [4]float64{0, 0, 0, 1} {
+		t.Fatalf("counts %v", got)
+	}
+
+	// With one sealed record it is done, and it stays done when run again.
+	h.add(h.key, "Ana")
+	h.rotate(exitOK, "")
+	h.rotate(exitOK, "")
 }
 
 // A records folder that is a link to a disk that is not there is not an empty one: saying so
@@ -522,14 +539,6 @@ func TestRotateOfAFolderItCannotReachIsNotDone(t *testing.T) {
 	if got := counts(t, h.rotate(exitOK, "")); got != [4]float64{1, 1, 0, 0} {
 		t.Fatalf("counts %v", got)
 	}
-}
-
-func noticesOf(m map[string]any) (all []string) {
-	notices, _ := m["notices"].([]any)
-	for _, note := range notices {
-		all = append(all, note.(string))
-	}
-	return all
 }
 
 // skippedParts is each row of "skipped" as "photo copy keyId code".

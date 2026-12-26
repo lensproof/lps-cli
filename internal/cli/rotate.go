@@ -45,8 +45,8 @@ func (c *cmd) recordsRotate(ctx context.Context, rf recordsFlags, store records.
 	// Looked for before the lock, which would make the folder. A link that leads nowhere, as to a
 	// disk that is not mounted, is not a missing folder: the lock fails on it.
 	if _, err := os.Lstat(store.Dir); errors.Is(err, fs.ErrNotExist) {
-		c.note("No records in " + store.Dir + ".")
-		return rotateAnswer(store.Dir, from, to, records.Rotation{}), nil
+		maps.Copy(c.extra, rotateAnswer(store.Dir, from, to, records.Rotation{}))
+		return nil, nothingToRotate(store.Dir)
 	}
 	unlock, f := c.lockStore(ctx, store.HoldStore, "Waiting for the other lps runs that use these records.", "Another lps is still using these records.", "Nothing was changed.")
 	if f != nil {
@@ -57,7 +57,11 @@ func (c *cmd) recordsRotate(ctx context.Context, rf recordsFlags, store records.
 	done, err := store.Rotate(ctx, from, to)
 	result := rotateAnswer(store.Dir, from, to, done)
 	sealed := fmt.Sprintf("Sealed again to key %s: %d photo record(s) and %d label(s). %d already were.", to.ID(), done.Photos, done.Labels, done.Already)
-	if ended := rotateFailure(done, err); ended != nil {
+	ended := rotateFailure(done, err)
+	if ended == nil && done.Photos+done.Labels+done.Already == 0 {
+		ended = nothingToRotate(store.Dir)
+	}
+	if ended != nil {
 		if !c.asJSON {
 			c.note(sealed)
 			for _, s := range done.Skipped {
@@ -77,6 +81,13 @@ func (c *cmd) recordsRotate(ctx context.Context, rf recordsFlags, store records.
 	result["_stderr"] = fmt.Sprintf("%s\n%s should now name %s.\nKeep %s: records saved with Lens Proof, old exports and old backups still need it.\n",
 		sealed, recordsKeyEnv, api.Printable(rf.toKey), api.Printable(c.keyPath(rf)))
 	return result, nil
+}
+
+// nothingToRotate is a failure, because a wrong folder looks the same, and exit 0 would say that
+// its records are on the new key.
+func nothingToRotate(dir string) *failure {
+	return fail(exitRefused, "record_not_found", "There are no sealed records in "+dir+", so nothing was sealed again.").
+		hint("Check " + recordsDirEnv + ", and that the disk with your records is there.")
 }
 
 func rotateAnswer(dir string, from, to *records.Key, done records.Rotation) map[string]any {

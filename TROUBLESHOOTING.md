@@ -264,7 +264,8 @@ made small. Before you stop looking:
 ### `record_not_found` (exit 5)
 
 There is no trace record to work with. `lps trace` found none to compare with, or `lps records delete`
-found none for that photo id. Run `lps records list`. Records are kept for each computer and user, and
+found none for that photo id, or `lps records rotate` found nothing sealed in the records folder. Run
+`lps records list`. Records are kept for each computer and user, and
 `LPS_RECORDS_DIR` can name another folder. A copy made elsewhere needs its record from there, or
 `--remote`.
 
@@ -286,7 +287,8 @@ run that stops loses nothing. Run the same command again, and it goes on from th
 ### `skipped` in the answer of `lps records rotate` (exit 5)
 
 These records were left as they were, and the rest are sealed to the new key. Each one is named with its
-code. Keep the old key file until a run exits `0`.
+code. Keep the old key file, also after a run exits `0`: records saved with Lens Proof, old
+exports and old backups still need it.
 
 - `record_other_key`: it is sealed to a third key. Run the command again with that key file as
   `--key-file`.

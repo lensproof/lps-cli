@@ -120,21 +120,22 @@ sends nothing. The photo ids, the copy ids and your plain records stay as they a
 
 ```sh
 lps records key new ~/records-key-new.pem  # make the new key, and back it up
-lps records rotate --key-file ~/records-key.pem --to-key ~/records-key-new.pem
 export LPS_RECORDS_KEY=~/records-key-new.pem
+lps records rotate --key-file ~/records-key.pem --to-key ~/records-key-new.pem
 ```
 
 1. Copy the records folder and both key files to a safe place first. Update every `lps` that uses this
    folder to v0.2.2 or later: older versions do not wait for a rotation.
 2. If your organization uses the console's Sealing key, an admin replaces it there before you rotate.
    `lps records key answer` with `--key-file ~/records-key-new.pem` answers its check.
-3. Rotate, and then point `LPS_RECORDS_KEY` at the new file.
+3. Point `LPS_RECORDS_KEY` at the new file everywhere you use `lps`, and then rotate. A copy made with
+   the old key after that puts its record on the old key. The same rotate command, run again, moves it.
 4. If you save records with Lens Proof, run `lps records save`. It can now save the photos that were
    refused with `sealing_key_changed`.
 
 Each file is replaced only after its new form was written and opened again with the new key. If the run
-stops, run the same command again and it goes on from there. Exit `0` means that every sealed record
-and label here opens with the new key.
+stops, run the same command again and it goes on from there. Exit `0` means that every sealed photo
+record and label in the folder opens with the new key.
 
 Keep the old key file:
 
