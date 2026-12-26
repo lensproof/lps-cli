@@ -131,3 +131,33 @@ process.stdout.write(JSON.stringify(backend.sealTraceRecord({ orgId: input.orgId
 	}
 	checkOpens(t, k, r, tr)
 }
+
+func TestScriptOpensWhatRotationSealed(t *testing.T) {
+	dir := backendSealing(t)
+	keyFile := filepath.Join(t.TempDir(), "next-key.pem")
+	from, to := newKey(t), newKey(t)
+	if err := to.WriteNew(keyFile); err != nil {
+		t.Fatal(err)
+	}
+	s, tr := Store{Dir: filepath.Join(t.TempDir(), "records")}, newTrace(t)
+	must(t, s.Add(seal(t, from, tr, true)))
+	rotate(t, s, from, to)
+	entries, err := s.List()
+	must(t, err)
+
+	out := node(t, dir, map[string]any{"keyFile": keyFile, "photo": entries[0].Photo, "copy": entries[0].Record}, nodePrelude+`
+const privateKey = createPrivateKey(readFileSync(input.keyFile));
+const index = script.openIndex({ ...input.photo, privateKey });
+const photo = script.openPhoto({ ...input.photo, privateKey });
+const name = script.openCopy({ ...input.copy, key: photo.key });
+process.stdout.write(JSON.stringify({ index, key: photo.key, picture: photo.picture.toString("base64"), name }));
+`)
+	var got struct {
+		Index              Index
+		Key, Picture, Name string
+	}
+	must(t, json.Unmarshal(out, &got))
+	if got.Index.FingerprintModel != tr.FingerprintModel || string(got.Index.Fingerprint) != string(tr.Fingerprint) || got.Key != tr.Key || got.Picture != tr.Picture || got.Name != tr.Name {
+		t.Fatalf("the script opened something else: %s", out)
+	}
+}
