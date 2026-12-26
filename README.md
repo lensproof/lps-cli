@@ -113,6 +113,43 @@ Sealing key card. Saving takes one request for each copy, and the API takes 300 
 a large save a longer `--timeout`. When the API refuses one photo, `lps` names it and goes on with
 the rest.
 
+### Changing the records key
+
+`lps records rotate` seals every photo record and label on this computer to a new key, in place. It
+sends nothing. The photo ids, the copy ids and your plain records stay as they are.
+
+```sh
+lps records key new ~/records-key-new.pem  # make the new key, and back it up
+lps records rotate --key-file ~/records-key.pem --to-key ~/records-key-new.pem
+export LPS_RECORDS_KEY=~/records-key-new.pem
+```
+
+1. Copy the records folder and both key files to a safe place first. Update every `lps` that uses this
+   folder to v0.2.2 or later: older versions do not wait for a rotation.
+2. If your organization uses the console's Sealing key, an admin replaces it there before you rotate.
+   `lps records key answer` with `--key-file ~/records-key-new.pem` answers its check.
+3. Rotate, and then point `LPS_RECORDS_KEY` at the new file.
+4. If you save records with Lens Proof, run `lps records save`. It can now save the photos that were
+   refused with `sealing_key_changed`.
+
+Each file is replaced only after its new form was written and opened again with the new key. If the run
+stops, run the same command again and it goes on from there. Exit `0` means that every sealed record
+and label here opens with the new key.
+
+Keep the old key file:
+
+- **Photos already saved with Lens Proof stay sealed to the old key.** Saving them again does not replace
+  them. `lps records list --remote` shows the key id of each one. `lps trace --remote` still works with
+  the new key for the saved photos that are also on this computer. The others need the old key file.
+- **Old exports and backups** open only with the old key.
+
+To move a saved photo to the new key, delete it with `lps records delete <photoId> --remote` and save it
+again. That delete also removes copies that were made on another computer, and `lps` cannot put them
+back. So first check that each copy id it names is in `lps records list` here.
+
+A new key does not undo a leak. Someone who had the old key file and your old records can still read what
+was in them. That includes the photos' own keys, which do not change.
+
 ## The API key
 
 `lps login` checks the key with the free usage endpoint, then saves it in the macOS keychain
@@ -185,7 +222,7 @@ off color only; the progress line stays.
 - Never ask a person to paste the API key into a chat. Ask them to set the variable, or use a
   secret manager such as `op run`.
 - Never open, print, move, or commit the records key file. The person runs the commands that make
-  it or use it.
+  it or use it, `lps records rotate` included.
 
 ## Build and test
 

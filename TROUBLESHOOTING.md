@@ -142,7 +142,8 @@ size limits. lps decides the type from the file's contents, not its name.
 ### `output_exists` (exit 5)
 
 The output would replace a file. Pick another path with `-o`. `lps sign` and `lps validate` also
-take `--force` to replace it. `lps copy` and `lps records` never replace a file.
+take `--force` to replace it. `lps copy` and `lps records` never write over a file
+that you name.
 
 ### `output_write_failed` (exit 1)
 
@@ -271,8 +272,32 @@ found none for that photo id. Run `lps records list`. Records are kept for each 
 
 `record_other_key` means that the record is sealed to another records key. Pass that key file with
 `--key-file`. Older records open only with the key they were sealed to, so keep every key file.
+From `lps copy`, it can also mean that `lps records rotate` stopped before it was done. Run that command
+again first.
 `record_does_not_open` means that the key is wrong or the record was changed.
 `record_unreadable` means that the file is not a record, or a part of it is missing.
+
+## Changing the records key
+
+`lps records rotate --key-file <old file> --to-key <new file>` seals the records on this computer to a new
+key. It sends nothing. It replaces a file only after the new form was opened again with the new key, so a
+run that stops loses nothing. Run the same command again, and it goes on from there.
+
+### `skipped` in the answer of `lps records rotate` (exit 5)
+
+These records were left as they were, and the rest are sealed to the new key. Each one is named with its
+code. Keep the old key file until a run exits `0`.
+
+- `record_other_key`: it is sealed to a third key. Run the command again with that key file as
+  `--key-file`.
+- `record_does_not_open`, `record_unreadable`: the file is damaged, or it is not where it belongs. Put it
+  back from a backup. Then run the command again.
+
+### `records_busy` (exit 6)
+
+`lps records rotate` cannot run at the same time as `lps copy` or `lps records delete`. This command
+waited for the other one until `--timeout`, and then stopped. It sent nothing and changed nothing. Run it
+again when the other one has finished.
 
 ## Saved records
 
@@ -284,7 +309,8 @@ The API refused these photos, and lps went on with the rest. Each one is named w
 ones under `photos` are saved. A photo in both lists is saved in part. The error is the last refusal.
 
 - `sealing_key_changed`: the record is sealed to a key that is not your organization's current
-  key. It cannot be saved. Keep it and its key file: it still traces on this computer.
+  key. If you have the current key's file, run `lps records rotate` with it as `--to-key`, and then save
+  again. Without that file it cannot be saved. Keep it and its key file: it still traces on this computer.
 - `photo_not_found`: a copy arrived, and its photo is not saved. The photo's part of the record is
   missing here, or somebody deleted the saved photo during the run. Run the command again to see
   which.
