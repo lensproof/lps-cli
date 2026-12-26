@@ -160,6 +160,27 @@ func storeFailure(err error) *failure {
 		hint("Set " + recordsDirEnv + " to an absolute path of a folder you can write to.")
 }
 
+// lockStore takes a lock on the whole records folder with take, and says that it waits. When
+// --timeout runs out first, the records are busy: busy says who has them, and left what that
+// means for this command.
+func (c *cmd) lockStore(ctx context.Context, take func(context.Context, func()) (func(), error), waiting, busy, left string) (func(), *failure) {
+	unlock, err := take(ctx, func() { c.note(waiting) })
+	switch {
+	case err == nil:
+		return unlock, nil
+	case errors.Is(err, context.DeadlineExceeded):
+		return nil, fail(exitTryLater, "records_busy", busy+" "+left).hint("Run the same command again when it has finished.")
+	case errors.Is(err, context.Canceled):
+		return nil, fail(exitTryLater, "interrupted", "Stopped while waiting for the records. "+left)
+	}
+	return nil, storeFailure(err)
+}
+
+// shareStore keeps lps records rotate out until the returned unlock is called.
+func (c *cmd) shareStore(ctx context.Context, store records.Store, left string) (func(), *failure) {
+	return c.lockStore(ctx, store.ShareStore, "Waiting for lps records rotate to finish.", "lps records rotate is still changing these records.", left)
+}
+
 // recordsKey loads the key named by --key-file or LPS_RECORDS_KEY, or nil when neither is set.
 func (c *cmd) recordsKey(rf recordsFlags) (*records.Key, *failure) {
 	path := rf.keyFile
@@ -462,6 +483,12 @@ func (c *cmd) recordsDelete(ctx context.Context, rf recordsFlags, store records.
 			return map[string]any{"action": "delete", "photoId": photoID, "deleted": false, "_stderr": "Nothing was deleted.\n"}, nil
 		}
 	}
+	// A rotation running beside this could put a file back after it was deleted.
+	unlock, f := c.shareStore(ctx, store, "Nothing was deleted.")
+	if f != nil {
+		return nil, f
+	}
+	defer unlock()
 	deleted, err := store.Delete(photoID)
 	if err != nil {
 		return nil, storeFailure(err)
