@@ -2,7 +2,7 @@ package cli
 
 // lps records rotate moves the records here from one records key to another. It sends nothing,
 // and copy files, ids and plain records stay as they are. What is saved with Lens Proof stays
-// on the old key: the API never replaces a saved photo.
+// on the old key.
 
 import (
 	"context"
