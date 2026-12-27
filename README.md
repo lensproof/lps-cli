@@ -64,11 +64,18 @@ made, the same photo and label again sends nothing and exits `7`. Add `--new-cop
 for another copy. [Marked copies](https://sign.lensproof.app/docs/copies) says what changes in the
 photo.
 
-`lps copy` also keeps the photo's file name, the signed copy's path and the time, beside who the
-copy is for. `lps trace` shows them, and says when no file is at that path any more. A copy made
-by an earlier version of `lps` has none of these. They are sealed like the label. The copy's path is
-also in the small unsealed file that stops a second charge. The first `lps copy` or `lps sign` that
-runs more than 30 days after the last use of that file removes it. `lps records delete` does not.
+`lps copy` also keeps the photo's file name, the signed copy's path and manifest ID, and the time,
+beside who the copy is for. `lps trace` shows them, and says when no file is at that path any more.
+A copy made by an earlier version of `lps` has no manifest ID, and one made by `lps` 0.2 or earlier
+has none of these. They are sealed like the label. The copy's path is also in the small unsealed
+file that stops a second charge. The first `lps copy` or `lps sign` that runs more than 30 days after
+the last use of that file removes it. `lps records delete` does not.
+
+The manifest ID names the Content Credentials of the signed copy, such as
+`urn:c2pa:6f1f0c52-6a0e-4d0b-9a53-2f8d1a7f3b10`. The Mac app shows it as Manifest ID, and
+`lps trace` as `Signed copy's manifest ID`. It belongs to the signed copy that `lps copy` made, not
+to the picture you trace, which can hold another ID or none. `lps` reads it from the signed copy and
+does not check the signature. When it cannot be read, the copy is made all the same.
 
 `lps trace` compares a picture with those records. It has three answers:
 
@@ -94,8 +101,9 @@ many (`photosNotCompared` with `--json`).
 
 `lps trace found.jpg --report result.txt` also writes the answer to a small text file, to keep or
 to hand to someone. The report names who the copy is for, so share it with care. It has the
-picture's SHA-256 and the file names of your photo, the signed copy and the picture, never their
-folders, the copy's name or a key. When the answer is none, it can still name your photo. Only your user can read the file that `lps` writes, and `--force` replaces a
+picture's SHA-256, the file names of your photo, the signed copy and the picture, and the signed
+copy's manifest ID, never their folders, the copy's name or a key. When the answer is none, it can
+still name your photo. Only your user can read the file that `lps` writes, and `--force` replaces a
 report that is already there.
 
 ### Copies made in the console or on another computer
@@ -156,7 +164,7 @@ What each command sends, and what is billed:
 | Every other `lps records` action | Nothing. | No. |
 
 - **The label stays here.** `--for` is never sent, and never put in a file name. The file name of
-  the photo and the path of the signed copy are not sent either.
+  the photo, and the path and manifest ID of the signed copy, are not sent either.
 - **The records key file holds your private key.** That is `~/records-key.pem` above. `lps` reads
   it on this computer. It never sends, prints, or copies it, and it refuses a key file that other
   users can read. Lose the file and nobody can open your sealed records, Lens Proof included.
@@ -164,9 +172,9 @@ What each command sends, and what is billed:
   `~/.local/share/lps/records` on Linux. `LPS_RECORDS_DIR` names another folder. Back up this
   folder and the key file.
 - **`--plain-record` keeps the record and the label unsealed**, for use without a records key.
-  The photo's file name and the copy's path are unsealed with them. Only your user can read the
-  files, but anyone who gets them can trace the photo's copies and see who each copy is for.
-  `lps records save` and `lps records export` leave them out.
+  The photo's file name and the copy's path and manifest ID are unsealed with them. Only your user
+  can read the files, but anyone who gets them can trace the photo's copies and see who each copy is
+  for. `lps records save` and `lps records export` leave them out.
 
 To save your records with Lens Proof as well, an organization admin first adds your public key and
 turns storage on in the [developer console](https://sign.lensproof.app/developers). Only approved

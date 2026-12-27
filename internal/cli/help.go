@@ -59,17 +59,21 @@ can be lost, so no copy is sure to be traced. Each copy counts as one signature 
 like one.
 
 It sends the photo to POST /v1/copies, and the photo's own key when one is kept here. It never
-sends the label, the file name, the copy's path, or your records key.
+sends the label, the file name, the copy's path or manifest ID, or your records key.
 
 The trace record is written first, and then the copy. The record is a secret, and without it
 the copy can never be traced. It is sealed to your records key, a file that holds a private key
 and stays on this computer. Make one with lps records key new <file>, and back it up.
 
-With the label, lps keeps the photo's file name, the signed copy's absolute path and the time,
-sealed like the label, so that lps trace can show them. A copy made by an earlier version of
-lps has none of these. The path is also in a small unsealed file in the state folder, which stops
-a second charge. The first lps copy or lps sign that runs more than 30 days after the last use of
-that file removes it.
+With the label, lps keeps the photo's file name, the signed copy's absolute path and manifest
+ID, and the time, sealed like the label, so that lps trace can show them. A copy made by an
+earlier version of lps has no manifest ID, and one made by lps 0.2 or earlier has none of these.
+The path is also in a small unsealed file in the state folder, which stops a second charge. The
+first lps copy or lps sign that runs more than 30 days after the last use of that file removes it.
+
+The manifest ID names the Content Credentials of the signed copy. The Mac app shows it as
+Manifest ID. lps reads it from the signed copy that it was given, and does not check the
+signature. When it cannot be read, the copy is made all the same, with no ID.
 
 Flags:
   --for <label>            Who the copy is for. Required. It stays on this computer, sealed
@@ -78,19 +82,20 @@ Flags:
                            or in LPS_OUTPUT_DIR, as YYYY-MM-DD_<name>-copy-<id>.<ext>, with
                            the first 8 characters of the copy id. No file is ever replaced.
   --key-file <file>        Your records key file. Default: the path in LPS_RECORDS_KEY.
-  --plain-record           Keep the record, the label, the file name, the path and the time
-                           unsealed, in files only you can read. Anyone who reads them can trace the
-                           photo's copies and see who each is for. lps records save and
-                           export leave them out.
+  --plain-record           Keep the record, the label, the file name, the path, the manifest ID
+                           and the time unsealed, in files only you can read. Anyone who reads
+                           them can trace the photo's copies and see who each is for. lps
+                           records save and export leave them out.
   --new-copy               Make another copy for a label that already has one. Billed.
   --photo-key-from <file>  Use the photo key of this record, for a photo whose file changed.
                            Never use it for a different photo.
   --ai-source <value>      trained_algorithmic_media or composite_with_trained_algorithmic_media.
   --ai-oversight <value>   fully_autonomous, prompt_guided, or human_validated. Needs --ai-source.
   --json                   Print one JSON object on stdout. "output" is the copy, "photoId" and
-                           "copyId" name it, and "record" says how the record is kept: "sealed"
-                           for your organization, "local" (sealed; lps records save seals it
-                           for your organization), or "plain".
+                           "copyId" name it, "manifestId" is its manifest ID when one could be
+                           read, and "record" says how the record is kept: "sealed" for your
+                           organization, "local" (sealed; lps records save seals it for your
+                           organization), or "plain".
   --timeout <duration>     Most time to spend, retries included. Default 5m.
 
 The same photo and label twice is a rerun. After a lost answer it sends the same Idempotency-Key
@@ -109,8 +114,9 @@ signature, and none of it is billed.
 It sends the picture to get its fingerprint. When photos of yours look like it, it sends the
 picture again with the small reference pictures of at most five of them. When one of those
 matches, it sends that photo's key and copy names too. Until a mark matches, it goes on to
-the next of the five. Labels, file names, paths and your records key are never sent. For a copy
-made in the Sign console or on another computer, lps records import reads its record file first.
+the next of the five. Labels, file names, paths, manifest IDs and your records key are never
+sent. For a copy made in the Sign console or on another computer, lps records import reads its
+record file first.
 
   matched    A copy's mark was found. It says which copy, not who shared it, and it is not proof.
   lead       Unconfirmed. Only the public mark was read, which anyone can forge. It is not
@@ -125,9 +131,14 @@ The answer shows who the copy is for when this computer has its label, and the c
 when it does not. The name is part of the trace record, so keep it private.
 
 With the label it shows what lps copy kept: the photo's file name (Photo), the day of the copy
-on this computer's clock (Made), and the signed copy's path (Signed copy), with "(not there
-now)" when no file is there. lps only looks for a file there, and never opens it. A copy made by
-an earlier version of lps has none of these, and neither has a copy known only from --remote.
+on this computer's clock (Made), the signed copy's path (Signed copy), with "(not there now)"
+when no file is there, and that copy's manifest ID (Signed copy's manifest ID). lps only looks
+for a file at the path, and never opens it. A copy made by an earlier version of lps has no
+manifest ID, and one made by lps 0.2 or earlier has none of these. Neither has a copy known
+only from --remote.
+
+The manifest ID is that of the signed copy lps copy made. It is not read from the picture you
+trace, which can hold another ID or none. lps does not check the signature.
 
 Flags:
   --remote              Also compare the records saved with Lens Proof, such as those of
@@ -137,22 +148,23 @@ Flags:
                         it, only unsealed records are compared.
   --report <path>       Also write the answer to a small text file, to keep or to hand on. It
                         names who the copy is for, so share it with care. It has the file
-                        names of your photo, the signed copy and the picture, never their
-                        folders or the copy's name. A none can name your photo too. A trace
-                        that fails writes nothing.
+                        names of your photo, the signed copy and the picture, and the signed
+                        copy's manifest ID, never their folders or the copy's name. A none can
+                        name your photo too. A trace that fails writes nothing.
   --force               Replace the report file if it exists. The picture is never replaced.
   --json                Print one JSON object on stdout. "verdict" is matched, lead or none.
                         "photoId", "copyId" and "label" say which copy. Its name is in "name"
                         for a match and "unconfirmedName" for a lead. "photoName",
-                        "madeAt", "copyPath" and "copyPathFound" are there when lps copy
-                        kept them. A none has "reason": no_mark, no_lookalike or
-                        not_compared. With no_mark, "photoId" says which photo looks like
-                        the picture, and "photoName" is there when lps copy kept it. That
-                        photo is not a match, so read "verdict". "photosNotCompared" is
-                        there when more photos looked like the picture than lps compares
-                        and the answer is not a match. "copiesChecked",
-                        "recordsNotOpened" and "recordsSkippedForModel" say how much was
-                        compared. With --report, "reportPath" is the file written.
+                        "madeAt", "copyPath", "copyPathFound" and "manifestId", which is the
+                        signed copy's, are there when lps copy kept them. A none has
+                        "reason": no_mark, no_lookalike or not_compared. With no_mark,
+                        "photoId" says which photo looks like the picture, and "photoName"
+                        is there when lps copy kept it. That photo is not a match, so read
+                        "verdict". "photosNotCompared" is there when more photos looked like
+                        the picture than lps compares and the answer is not a match.
+                        "copiesChecked", "recordsNotOpened" and "recordsSkippedForModel" say
+                        how much was compared. With --report, "reportPath" is the file
+                        written.
   --timeout <duration>  Most time to spend, retries included. Default 5m.
 
 Exit codes: 0 matched, 11 lead, 12 none. The others are in lps help.
