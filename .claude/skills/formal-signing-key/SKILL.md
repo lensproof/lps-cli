@@ -111,4 +111,4 @@ A pass holds for the modeled steps and bounds. It does not replace the Go tests.
 - A tick is a day. The hour between the journal's 23 and the API's 24 is spare time that the model does not use.
 - The computer is assumed not to sleep for a day in the milliseconds between the last age check and the send. `mutant-limit-sleep-before-send` shows what happens if it does.
 - Not modeled: `--idempotency-key` (it has no journal entry), a damaged entry, an entry pruned after 30 days, a starter workspace that is approved between two runs, `409 idempotency_key_in_use` (it follows the path of a refusal), a lock that cannot be had in time, and a run whose `--timeout` ends before it has a key (it records nothing).
-- Not modeled: the move of the entries from the cache folder of an lps before v0.7.0 (`internal/journal/takeover.go`). Its tests are in `internal/journal/takeover_test.go`.
+- The move of the entries from the cache folder of an lps before v0.7.0 has its own model, `FolderMove` (`/formal-folder-move`).
