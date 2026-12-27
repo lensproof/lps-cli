@@ -17,8 +17,11 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/lensproof/lps-cli/internal/records"
 )
 
 const manifestID = "urn:c2pa:6f1f0c52-6a0e-4d0b-9a53-2f8d1a7f3b10"
@@ -109,5 +112,178 @@ func TestACopyWhoseManifestIDCannotBeReadIsMadeAsBefore(t *testing.T) {
 				t.Errorf("%s %v: the copy was not written: %v", what, form, err)
 			}
 		}
+	}
+}
+
+func TestTraceShowsTheManifestIDOfTheSignedCopy(t *testing.T) {
+	for _, form := range [][]string{nil, {"--plain-record"}} {
+		h := newTraceHarness(t)
+		a := newShot(1, toward(0.9))
+		trace, copied := h.lpsCopyAs(signedWith(manifestID), a, append([]string{h.file("harbour.jpg", jpeg), "--for", label}, form...)...)
+		out := copied["output"].(string)
+		// The line says whose ID it is, so that it is not read as the traced picture's.
+		line := "Signed copy's manifest ID: " + manifestID + "\n"
+		for _, gone := range []string{"", " (not there now)"} {
+			if gone != "" {
+				if err := os.Remove(out); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h.tr.shows = a.picture
+			for _, c := range []struct {
+				exit          int
+				matched, lead string
+			}{{exitOK, trace.Name, ""}, {exitLead, "", trace.Name}} {
+				h.tr.matched, h.tr.lead = c.matched, c.lead
+				if m := h.expect(c.exit, "", h.suspect); m["manifestId"] != manifestID {
+					t.Errorf("%v exit %d: manifestId = %v", form, c.exit, m["manifestId"])
+				}
+				report := h.reported(c.exit, h.suspect)
+				if want := "Signed copy: " + out + gone + "\n" + line; !strings.HasSuffix(h.stdout.String(), want) {
+					t.Errorf("%v exit %d: stdout = %q, want it to end %q", form, c.exit, h.stdout.String(), want)
+				}
+				if want := "\nSigned copy: " + filepath.Base(out) + "\n" + line; !strings.Contains(report, want) {
+					t.Errorf("%v exit %d: report = %q, want %q in it", form, c.exit, report, want)
+				}
+			}
+
+			// A none names no copy, whether or not the picture looks like the photo.
+			h.tr.matched, h.tr.lead = "", ""
+			for what, shows := range map[string][]byte{"looks like the photo": a.picture, "looks like nothing": nil} {
+				h.tr.shows = shows
+				if v, there := h.expect(exitNoMatch, "", h.suspect)["manifestId"]; there {
+					t.Errorf("%v none that %s: manifestId = %v", form, what, v)
+				}
+				report := h.reported(exitNoMatch, h.suspect)
+				if said := h.stdout.String() + report; strings.Contains(said, manifestID) || strings.Contains(said, "manifest ID") {
+					t.Errorf("%v: a none that %s shows an ID: %s", form, what, said)
+				}
+			}
+		}
+	}
+}
+
+// A copy made before lps kept the ID is kept as one whose ID could not be read.
+func TestTraceShowsNoManifestIDForACopyThatHasNone(t *testing.T) {
+	for _, form := range [][]string{nil, {"--plain-record"}} {
+		h := newTraceHarness(t)
+		a := newShot(1, toward(0.9))
+		trace, copied := h.lpsCopy(a, append([]string{h.file("harbour.jpg", jpeg), "--for", label}, form...)...)
+		h.tr.shows, h.tr.matched = a.picture, trace.Name
+		if v, there := h.expect(exitOK, "", h.suspect)["manifestId"]; there {
+			t.Errorf("%v: manifestId = %q", form, v)
+		}
+		report := h.reported(exitOK, h.suspect)
+		if !strings.HasSuffix(h.stdout.String(), "Signed copy: "+copied["output"].(string)+"\n") {
+			t.Errorf("%v: stdout = %q", form, h.stdout.String())
+		}
+		if said := h.stdout.String() + report; strings.Contains(said, "manifest ID") {
+			t.Errorf("%v: a line for an ID there is none of: %s", form, said)
+		}
+	}
+}
+
+func TestTheManifestIDIsNeverSentNorReadableWhenSealed(t *testing.T) {
+	h := newSavedHarness(t)
+	a := newShot(1, toward(0.9))
+	trace, copied := h.lpsCopyAs(signedWith(manifestID), a, h.file("harbour.jpg", jpeg), "--for", label)
+	h.tr.shows, h.tr.matched = a.picture, trace.Name
+	h.expect(exitOK, "", h.suspect)
+	h.do(exitOK, "", "records", "save")
+	if m := h.expect(exitOK, "", "--remote", h.suspect); m["manifestId"] != manifestID {
+		t.Fatalf("lps does not have the ID, so this test proves nothing: %v", m)
+	}
+	uuid := strings.TrimPrefix(manifestID, "urn:c2pa:")
+	envelope, _ := readLabel(t, h.labelPath(copied))["details"].(string)
+	if len(h.sentTo("/v1/records")) == 0 || envelope == "" {
+		t.Fatal("nothing was saved", h.paths())
+	}
+	h.nothingOf(uuid, envelope)
+	for path, data := range h.storeFiles() {
+		if strings.Contains(path+data, uuid) {
+			t.Errorf("%s holds the ID in clear", path)
+		}
+	}
+}
+
+func TestRotateExportAndDeleteCoverTheManifestID(t *testing.T) {
+	h := newTraceHarness(t)
+	a := newShot(1, toward(0.9))
+	trace, copied := h.lpsCopyAs(signedWith(manifestID), a, h.file("harbour.jpg", jpeg), "--for", label)
+	h.tr.shows, h.tr.matched = a.picture, trace.Name
+	toFile := filepath.Join(h.dir, "next-key.pem")
+	newKeyFile(t, toFile)
+	if code := h.run("records", "rotate", "--to-key", toFile); code != exitOK {
+		t.Fatal(code, h.stderr.String())
+	}
+	h.vars["LPS_RECORDS_KEY"] = toFile
+	if l := readLabel(t, h.labelPath(copied)); l["version"] != float64(2) {
+		t.Errorf("rotated: %v", l["version"])
+	}
+	if m := h.expect(exitOK, "", h.suspect); m["manifestId"] != manifestID {
+		t.Errorf("after rotate: %v", m["manifestId"])
+	}
+
+	exported := filepath.Join(h.dir, "export.json")
+	if code := h.run("records", "export", "-o", exported); code != exitOK {
+		t.Fatal(code, h.stderr.String())
+	}
+	var export records.Export
+	data, err := os.ReadFile(exported)
+	if err != nil || json.Unmarshal(data, &export) != nil {
+		t.Fatal("the export cannot be read", err)
+	}
+	restored := records.Store{Dir: filepath.Join(t.TempDir(), "restored")}
+	for _, r := range export.Records {
+		if err := restored.Add(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, l := range export.Labels {
+		if err := restored.AddLabel(l); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.vars["LPS_RECORDS_DIR"] = restored.Dir
+	if m := h.expect(exitOK, "", h.suspect); m["manifestId"] != manifestID {
+		t.Errorf("from the export: %v", m["manifestId"])
+	}
+
+	for _, plain := range []bool{false, true} {
+		h := newTraceHarness(t)
+		args := []string{h.file("harbour.jpg", jpeg), "--for", label}
+		if plain {
+			args = append(args, "--plain-record")
+		}
+		_, copied := h.lpsCopyAs(signedWith(manifestID), newShot(1, toward(0.9)), args...)
+		if code := h.run("records", "delete", copied["photoId"].(string), "--yes"); code != exitOK {
+			t.Fatal(code, h.stderr.String())
+		}
+		for path, data := range storeBytes(t, h.store) {
+			if strings.HasSuffix(path, ".label") || strings.Contains(data, manifestID) {
+				t.Errorf("plain %v: delete left %s", plain, path)
+			}
+		}
+	}
+}
+
+// A records folder can come from anywhere, so what it holds is not taken as printable.
+func TestTraceKeepsAStoredManifestIDOnItsLine(t *testing.T) {
+	h := newTraceHarness(t)
+	a := newShot(1, toward(0.9))
+	trace, copied := h.lpsCopyAs(signedWith(manifestID), a, h.file("harbour.jpg", jpeg), "--for", label, "--plain-record")
+	path := h.labelPath(copied)
+	l := readLabel(t, path)
+	l["details"].(map[string]any)["manifestId"] = manifestID + "\nFor: someone else\u2028and more" + hostile
+	writeLabel(t, path, l)
+	h.tr.shows, h.tr.matched = a.picture, trace.Name
+	report := h.reported(exitOK, h.suspect)
+	assertTerminalSafe(t, "trace stdout", h.stdout.String())
+	assertTerminalSafe(t, "the report", report)
+	if said := h.stdout.String() + report; strings.Contains(said, "\nFor: someone else") || strings.Contains(report, "\u2028") {
+		t.Errorf("the ID starts a line of its own: %q", said)
+	}
+	if !strings.Contains(report, "Signed copy's manifest ID: "+manifestID) {
+		t.Errorf("the ID is not there, so this test proves nothing: %q", report)
 	}
 }

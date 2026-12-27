@@ -859,6 +859,11 @@ func (c *cmd) traceResult(input string, picture []byte, key *records.Key, kept *
 			fmt.Fprintf(both, "Photo: %s\nMade: %s\n", api.Printable(details.PhotoName), details.Made.Local().Format(time.DateOnly))
 			fmt.Fprintf(&out, "Signed copy: %s%s\n", api.Printable(details.CopyPath), gone)
 			fmt.Fprintf(&report, "Signed copy: %s\n", api.Printable(filepath.Base(details.CopyPath)))
+			if details.ManifestID != "" {
+				result["manifestId"] = details.ManifestID
+				// The line says whose it is: the traced picture may hold another ID, or none.
+				fmt.Fprintf(both, "Signed copy's manifest ID: %s\n", api.Printable(details.ManifestID))
+			}
 		}
 	}
 	checked := fmt.Sprintf("Copies checked: %d.\n", found.checked)
