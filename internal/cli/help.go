@@ -130,6 +130,11 @@ Flags:
                         is both here and saved is counted once, with the label kept here.
   --key-file <file>     Your records key file. Default: the path in LPS_RECORDS_KEY. Without
                         it, only unsealed records are compared.
+  --report <path>       Also write the answer to a small text file, to keep or to hand on. It
+                        names who the copy is for, so share it with care. It has the names of
+                        the picture and the signed copy, never their folders or the copy's
+                        name. A trace that fails writes nothing.
+  --force               Replace the report file if it exists. The picture is never replaced.
   --json                Print one JSON object on stdout. "verdict" is matched, lead or none.
                         "photoId", "copyId" and "label" say which copy. Its name is in "name"
                         for a match and "unconfirmedName" for a lead. "photoName",
@@ -139,7 +144,7 @@ Flags:
                         the picture, and "photoName" is there when lps copy kept it. That
                         photo is not a match, so read "verdict". "copiesChecked",
                         "recordsNotOpened" and "recordsSkippedForModel" say how much was
-                        compared.
+                        compared. With --report, "reportPath" is the file written.
   --timeout <duration>  Most time to spend, retries included. Default 5m.
 
 Exit codes: 0 matched, 11 lead, 12 none. The others are in lps help.

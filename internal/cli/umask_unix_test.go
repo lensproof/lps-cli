@@ -26,3 +26,27 @@ func TestOutputModeHonorsUmask(t *testing.T) {
 		t.Fatalf("output mode = %v (%v), want 0600", fi.Mode().Perm(), err)
 	}
 }
+
+// A trace report names who the copy is for, so its mode does not follow the picture's.
+func TestTraceReportCanOnlyBeReadByItsOwner(t *testing.T) {
+	old := syscall.Umask(0)
+	defer syscall.Umask(old)
+	h := newTraceHarness(t)
+	a := newShot(1, toward(0.9))
+	name, _ := h.sealed(a, "local", label)
+	h.tr.shows, h.tr.matched = a.picture, name
+	there := h.file("there.txt", []byte("old"))
+	for _, path := range []string{h.suspect, there} {
+		if err := os.Chmod(path, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, path := range []string{h.dir + "/new.txt", there} {
+		if code := h.run("trace", h.suspect, "--report", path, "--force"); code != exitOK {
+			t.Fatalf("exit %d: %s", code, h.stderr.String())
+		}
+		if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0o600 {
+			t.Errorf("report mode = %v (%v), want 0600", fi.Mode().Perm(), err)
+		}
+	}
+}

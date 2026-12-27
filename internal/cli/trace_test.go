@@ -20,13 +20,24 @@ package cli
 //     picture might do, or believes that records were compared that were not.
 //   - A none names a copy or a person, or a photo other than the first that looked like the
 //     picture, or reads as a match.
+//   - The report that --report writes, which is handed on, holds a folder, a copy's name, a
+//     photo key, an API key, or where the records or the API are.
+//   - The report says something other than the screen, or does not say which picture it is about.
+//   - A report path that cannot be used is found only after the picture was sent, or it replaces
+//     a file without --force, or the picture itself.
+//   - A trace that fails leaves a report or a temp file, or damages a file already there.
+//   - Others on the computer can read the report, which names who the copy is for.
+//   - A file name or a label starts a new line in the report.
+//   - --report changes the exit code or the answer.
 
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	hexenc "encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"math"
@@ -34,6 +45,7 @@ import (
 	"mime/multipart"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -1151,5 +1163,267 @@ func TestTraceNonePrintsAFileNameSafely(t *testing.T) {
 		}
 		assertTerminalSafe(t, "trace stdout", h.stdout.String())
 		assertTerminalSafe(t, "trace stderr", h.stderr.String())
+	}
+}
+
+// reported traces a picture with --report, wants that exit code, and gives what the file holds.
+func (h *traceHarness) reported(exit int, picture string) string {
+	h.t.Helper()
+	path := filepath.Join(h.t.TempDir(), "result.txt")
+	if code := h.run("trace", picture, "--report", path); code != exit {
+		h.t.Fatalf("trace --report: exit %d, want %d\n%s%s", code, exit, h.stdout.String(), h.stderr.String())
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return string(data)
+}
+
+const (
+	matchCaveat = "This says which copy the picture came from, not who shared it, and it is not proof.\n"
+	leadCaveat  = "Only the public mark was read, which anyone can forge. It is not confirmed, and it is not evidence against anyone.\n"
+)
+
+func TestTraceReportSaysWhatTheScreenSays(t *testing.T) {
+	for _, what := range []string{"matched", "lead", "none", "none beside records it could not compare"} {
+		h := newTraceHarness(t)
+		a := newShot(1, toward(0.9))
+		trace, copied := h.lpsCopy(a, h.file("harbour.jpg", jpeg), "--for", label)
+		h.tr.shows = a.picture
+		about := fmt.Sprintf(": copy %s of photo %s\nFor: %s\nPhoto: harbour.jpg\nMade: 2026-12-15\nSigned copy: %s\n",
+			copied["copyId"], copied["photoId"], label, filepath.Base(copied["output"].(string)))
+		exit, answer, more := exitOK, "Matched"+about+matchCaveat, ""
+		switch what {
+		case "matched":
+			h.tr.matched = trace.Name
+		case "lead":
+			h.tr.lead = trace.Name
+			exit, answer = exitLead, "Lead, unconfirmed"+about+leadCaveat
+		default:
+			exit, answer = exitNoMatch, "None: no marked copy was found in this picture.\n"+looksLike("your photo harbour.jpg")+
+				"\nThe picture can still be one of your copies, because a mark can be lost.\n"+largerOne+"\n"
+		}
+		if what == "none beside records it could not compare" {
+			old := newShot(2, toward(0.9))
+			old.model = "sscd-0"
+			h.sealed(old, "local", "")
+			stranger, _ := records.NewKey()
+			h.keepSealed(stranger, h.trace(newShot(3, toward(0.9)), "local"), "local", "")
+			more = "Skipped 1 record made with another fingerprint model.\n1 record could not be opened, so not compared.\n"
+		}
+		h.now = time.Date(2026, 12, 27, 6, 15, 59, 0, time.FixedZone("two hours ahead", 2*60*60))
+		want := "Lens Proof Sign trace result\nReport made 2026-12-27 04:15 UTC\n\n" + answer +
+			fmt.Sprintf("\nPicture traced: found.jpg\nSHA-256: %x\nCopies checked: 1.\n", sha256.Sum256(found)) + more
+		if got := h.reported(exit, h.suspect); got != want {
+			t.Errorf("%s: report =\n%s\nwant\n%s", what, got, want)
+		}
+	}
+}
+
+func TestTraceReportNamesFilesAndNeverWhereTheyAre(t *testing.T) {
+	keyShaped := "lps_live_" + strings.Repeat("a", 16) + "_" + strings.Repeat("b", 43)
+	lpsCopied := func(form ...string) func(h *traceHarness, s shot) string {
+		return func(h *traceHarness, s shot) string {
+			trace, copied := h.lpsCopy(s, append([]string{h.file("harbour.jpg", jpeg), "--for", label}, form...)...)
+			// The screen then says that the copy is not there, which only this computer needs to know.
+			if err := os.Remove(copied["output"].(string)); err != nil {
+				h.t.Fatal(err)
+			}
+			return trace.Name
+		}
+	}
+	for what, c := range map[string]struct {
+		keep func(h *traceHarness, s shot) string
+		says string // on the screen
+	}{
+		"a sealed copy":       {lpsCopied(), "(not there now)"},
+		"a plain-record copy": {lpsCopied("--plain-record"), "(not there now)"},
+		"a copy with no label": {func(h *traceHarness, s shot) string {
+			name, _ := h.sealed(s, "local", "")
+			return name
+		}, "Name: "},
+		"a label that holds an API key": {func(h *traceHarness, s shot) string {
+			name, _ := h.sealed(s, "local", keyShaped)
+			return name
+		}, "For: [redacted]"},
+	} {
+		h := newTraceHarness(t)
+		a := newShot(1, toward(0.9))
+		h.tr.shows, h.tr.matched = a.picture, c.keep(h, a)
+		report := h.reported(exitOK, h.suspect)
+		if !strings.Contains(h.stdout.String(), c.says) {
+			t.Fatalf("%s: the screen does not say %q:\n%s", what, c.says, h.stdout.String())
+		}
+		never := append([]string{"/", "Name:", "not there now", filepath.Base(h.vars["LPS_RECORDS_KEY"]), h.api.srv.URL, "127.0.0.1", stubAuth, keyShaped}, h.names...)
+		for _, word := range append(never, h.keys...) {
+			if strings.Contains(report, word) {
+				t.Errorf("%s: the report holds %q:\n%s", what, word, report)
+			}
+		}
+		if labelled := what != "a copy with no label"; !strings.Contains(report, "Matched: copy ") || strings.Contains(report, "For: ") != labelled {
+			t.Errorf("%s: report =\n%s", what, report)
+		}
+	}
+}
+
+func TestTraceReportIsRefusedBeforeAnythingIsSent(t *testing.T) {
+	h := newTraceHarness(t)
+	a := newShot(1, toward(0.9))
+	name, _ := h.sealed(a, "local", label)
+	h.tr.shows, h.tr.matched = a.picture, name
+	old := h.file("old.txt", []byte("keep me"))
+	link := filepath.Join(h.dir, "link.jpg")
+	if err := os.Symlink(h.suspect, link); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(h.dir)
+	for what, c := range map[string]struct {
+		picture, report, code string
+		force                 bool
+	}{
+		"a file that is there":               {h.suspect, old, "output_exists", false},
+		"a folder that is not there":         {h.suspect, filepath.Join(h.dir, "no", "result.txt"), "output_unwritable", true},
+		"the picture":                        {h.suspect, h.suspect, "output_is_input", true},
+		"the picture by a relative path":     {h.suspect, "found.jpg", "output_is_input", true},
+		"a symlink to the picture":           {h.suspect, link, "output_is_input", true},
+		"what a symlinked picture points to": {link, h.suspect, "output_is_input", true},
+	} {
+		args := []string{c.picture, "--report", c.report}
+		if c.force {
+			args = append(args, "--force")
+		}
+		m := h.expect(exitRefused, c.code, args...)
+		if e, _ := m["error"].(map[string]any); !strings.Contains(fmt.Sprint(e["hint"]), "--report") {
+			t.Errorf("%s: %v", what, e)
+		}
+		if n := len(h.api.requests()); n != 0 {
+			t.Fatalf("%s: sent %v", what, h.paths())
+		}
+		for path, want := range map[string]string{old: "keep me", h.suspect: string(found)} {
+			if data, _ := os.ReadFile(path); string(data) != want {
+				t.Errorf("%s: %s now holds %q", what, filepath.Base(path), data)
+			}
+		}
+		if left, _ := filepath.Glob(filepath.Join(h.dir, ".lps-*")); len(left) != 0 {
+			t.Errorf("%s: left %v", what, left)
+		}
+	}
+
+	h.expect(exitOK, "", h.suspect, "--report", old, "--force")
+	if data, _ := os.ReadFile(old); !strings.HasPrefix(string(data), "Lens Proof Sign trace result\n") {
+		t.Errorf("--force left %q", data)
+	}
+}
+
+func TestTraceThatFailsLeavesNoReport(t *testing.T) {
+	for _, failing := range []string{"/v1/fingerprints", "/v1/matches", "/v1/traces"} {
+		h := newTraceHarness(t)
+		a := newShot(1, toward(0.9))
+		name, _ := h.sealed(a, "local", label)
+		h.tr.shows, h.tr.matched = a.picture, name
+		h.api.answer = func(r got) reply {
+			if r.path == failing {
+				return reply{status: 400, code: "invalid_form"}
+			}
+			return h.tr.answer(r)
+		}
+		dir := t.TempDir()
+		old := filepath.Join(dir, "old.txt")
+		if err := os.WriteFile(old, []byte("keep me"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		h.expect(exitRefused, "invalid_form", h.suspect, "--report", filepath.Join(dir, "new.txt"))
+		h.expect(exitRefused, "invalid_form", h.suspect, "--report", old, "--force")
+		var left []string
+		entries, _ := os.ReadDir(dir)
+		for _, e := range entries {
+			left = append(left, e.Name())
+		}
+		if data, _ := os.ReadFile(old); !slices.Equal(left, []string{"old.txt"}) || string(data) != "keep me" {
+			t.Errorf("%s: left %v, old.txt holds %q", failing, left, data)
+		}
+	}
+}
+
+// A trace is free, so a report that could not be written is worth another run.
+func TestTraceReportThatCannotBeWrittenSaysToRunItAgain(t *testing.T) {
+	h := newTraceHarness(t)
+	a := newShot(1, toward(0.9))
+	name, _ := h.sealed(a, "local", label)
+	h.tr.shows, h.tr.matched = a.picture, name
+	path := filepath.Join(h.dir, "result.txt")
+	h.api.before = func() { os.WriteFile(path, []byte("came since"), 0o644) }
+	m := h.expect(exitInternal, "output_write_failed", h.suspect, "--report", path)
+	if e, _ := m["error"].(map[string]any); !strings.Contains(fmt.Sprint(e["hint"]), "not billed, so it is safe to run the same command again") {
+		t.Errorf("%v", e)
+	}
+	if data, _ := os.ReadFile(path); string(data) != "came since" {
+		t.Errorf("the file that appeared now holds %q", data)
+	}
+	if left, _ := filepath.Glob(filepath.Join(h.dir, ".lps-*")); len(left) != 0 {
+		t.Errorf("left %v", left)
+	}
+}
+
+func TestTraceReportChangesNothingElse(t *testing.T) {
+	for what, exit := range map[string]int{"matched": exitOK, "lead": exitLead, "none": exitNoMatch} {
+		h := newTraceHarness(t)
+		a := newShot(1, toward(0.9))
+		name, _ := h.sealed(a, "local", label)
+		h.tr.shows = a.picture
+		switch what {
+		case "matched":
+			h.tr.matched = name
+		case "lead":
+			h.tr.lead = name
+		}
+		path := filepath.Join(h.dir, what+".txt")
+
+		if code := h.run("trace", h.suspect); code != exit {
+			t.Fatal(what, code, h.stderr.String())
+		}
+		out, said := h.stdout.String(), h.stderr.String()
+		// --force with no --report is taken and does nothing, as in lps validate.
+		if code := h.run("trace", h.suspect, "--force"); code != exit || h.stdout.String() != out || h.stderr.String() != said {
+			t.Errorf("%s with --force: %d %q %q", what, code, h.stdout.String(), h.stderr.String())
+		}
+		if code := h.run("trace", h.suspect, "--report", path); code != exit || h.stdout.String() != out || h.stderr.String() != said+"Wrote the report to "+path+".\n" {
+			t.Errorf("%s with --report: %d %q %q", what, code, h.stdout.String(), h.stderr.String())
+		}
+
+		plain := h.expect(exit, "", h.suspect)
+		m := h.expect(exit, "", h.suspect, "--report", path, "--force")
+		if m["reportPath"] != path {
+			t.Errorf("%s: reportPath = %v", what, m["reportPath"])
+		}
+		delete(m, "reportPath")
+		if !reflect.DeepEqual(m, plain) {
+			t.Errorf("%s: --report changed the answer: %v, was %v", what, m, plain)
+		}
+	}
+}
+
+// The picture's name and the label are text from elsewhere, and the report is handed on.
+func TestTraceReportKeepsEveryValueOnItsLine(t *testing.T) {
+	h := newTraceHarness(t)
+	a := newShot(1, toward(0.9))
+	forged := "\nMatched: Eve\u2028For: Eve\u2029"
+	trace, copied := h.lpsCopy(a, h.file("har"+hostile+"\nbour.jpg", jpeg), "--for", "Dana"+hostile+forged)
+	h.tr.shows, h.tr.matched = a.picture, trace.Name
+	report := h.reported(exitOK, h.file("fo\r\nund"+hostile+"\u2028For: Eve.jpg", found))
+
+	const left = "]52;c;ZXZpbA==[2JX" // what is left of hostile
+	want := "Lens Proof Sign trace result\nReport made " + h.now.UTC().Format("2006-01-02 15:04") + " UTC\n\n" +
+		fmt.Sprintf("Matched: copy %s of photo %s\n", copied["copyId"], copied["photoId"]) +
+		"For: Dana" + left + " Matched: Eve For: Eve \n" +
+		"Photo: har" + left + " bour.jpg\n" +
+		"Made: 2026-12-15\n" +
+		"Signed copy: 2026-12-15_har" + left + " bour-copy-" + copied["copyId"].(string)[:8] + ".jpg\n" +
+		matchCaveat +
+		"\nPicture traced: fo  und" + left + " For: Eve.jpg\n" +
+		fmt.Sprintf("SHA-256: %x\nCopies checked: 1.\n", sha256.Sum256(found))
+	if report != want {
+		t.Errorf("report =\n%q\nwant\n%q", report, want)
 	}
 }

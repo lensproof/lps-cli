@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -612,8 +613,12 @@ func (c *cmd) traceCopies(ctx context.Context, client *api.Client, suspect formP
 func runTrace(ctx context.Context, c *cmd, args []string) (map[string]any, *failure) {
 	set, co := newFlags(c, traceHelp)
 	var rf recordsFlags
+	var reportPath string
+	var force bool
 	set.StringVar(&rf.keyFile, "key-file", "", "")
 	set.BoolVar(&rf.remote, "remote", false, "")
+	set.StringVar(&reportPath, "report", "", "")
+	set.BoolVar(&force, "force", false, "")
 	pos, f, helped := parseArgs(c, set, args, traceHelp)
 	if helped || f != nil {
 		return nil, f
@@ -649,6 +654,14 @@ func runTrace(ctx context.Context, c *cmd, args []string) (map[string]any, *fail
 	case !rf.remote && len(kept.photos) == 0:
 		return nil, nothingToTrace(kept, false)
 	}
+	var pending *pendingOutput
+	if reportPath != "" {
+		if pending, f = prepareOutput(input, reportPath, "--report", force); f != nil {
+			return nil, f
+		}
+		defer pending.abort()
+		pending.mode = 0o600 // the report names who the copy is for, whoever may read the picture
+	}
 
 	ctx, cancel := context.WithTimeout(ctx, co.timeout)
 	defer cancel()
@@ -674,7 +687,16 @@ func runTrace(ctx context.Context, c *cmd, args []string) (map[string]any, *fail
 	if f != nil {
 		return nil, f
 	}
-	return c.traceResult(input, key, &kept, found, skipped), nil
+	result, report := c.traceResult(input, picture, key, &kept, found, skipped)
+	if pending != nil {
+		if err := pending.commit(redactKeys([]byte(report), c.key)); err != nil {
+			return nil, fail(exitInternal, "output_write_failed", fmt.Sprintf("Writing %s failed: %v.", reportPath, err)).
+				hint("Tracing is not billed, so it is safe to run the same command again.")
+		}
+		result["reportPath"] = reportPath
+		result["_stderr"] = fmt.Sprintf("%sWrote the report to %s.\n", result["_stderr"], api.Printable(reportPath))
+	}
+	return result, nil
 }
 
 func nothingToTrace(kept keptPhotos, remote bool) *failure {
@@ -705,18 +727,22 @@ func (k *keptPhotos) photoName(p *tracedPhoto, key *records.Key) (photoID, name 
 	return p.copies[0].kept[0].PhotoID, ""
 }
 
-// traceResult words one finding. It names no copy but the one the finding is about.
-func (c *cmd) traceResult(input string, key *records.Key, kept *keptPhotos, found finding, skipped int) map[string]any {
+// traceResult words one finding, for the screen and for the file that --report writes. It names
+// no copy but the one the finding is about. The file is handed on, so it also leaves out that
+// copy's name and every folder.
+func (c *cmd) traceResult(input string, picture []byte, key *records.Key, kept *keptPhotos, found finding, skipped int) (map[string]any, string) {
 	said, unopened := verdicts[found.verdict], len(kept.unopened)
 	result := map[string]any{"input": input, "verdict": found.verdict, "copiesChecked": found.checked,
 		"recordsSkippedForModel": skipped, "recordsNotOpened": unopened, "_exit": said.exit}
 	if found.notice != "" {
 		result["notice"] = found.notice
 	}
-	var out, msg strings.Builder
+	var out, report strings.Builder
+	fmt.Fprintf(&report, "Lens Proof Sign trace result\nReport made %s\n\n", c.env.Now().UTC().Format("2006-01-02 15:04 UTC"))
+	both := io.MultiWriter(&out, &report)
 	var why reason
 	if found.copy == nil {
-		fmt.Fprintf(&out, "%s: no marked copy was found in this picture.\n", said.headline)
+		fmt.Fprintf(both, "%s: no marked copy was found in this picture.\n", said.headline)
 		why = found.reason()
 		result["reason"] = why
 		line := reasons[why].line
@@ -729,14 +755,14 @@ func (c *cmd) traceResult(input string, key *records.Key, kept *keptPhotos, foun
 			}
 			line = fmt.Sprintf(line, photo)
 		}
-		fmt.Fprintln(&out, line)
+		fmt.Fprintln(both, line)
 	} else {
 		e, label, details := found.copy.holder(key, kept.labelled[found.copy.kept[0].CopyID])
 		result["photoId"], result["copyId"], result[said.nameField] = e.PhotoID, e.CopyID, found.copy.name
-		fmt.Fprintf(&out, "%s: copy %s of photo %s\n", said.headline, e.CopyID, e.PhotoID)
+		fmt.Fprintf(both, "%s: copy %s of photo %s\n", said.headline, e.CopyID, e.PhotoID)
 		if label != "" {
 			result["label"] = label
-			fmt.Fprintf(&out, "For: %s\n", api.Printable(label))
+			fmt.Fprintf(both, "For: %s\n", api.Printable(label))
 		} else {
 			fmt.Fprintf(&out, "Name: %s\n", found.copy.name)
 		}
@@ -749,28 +775,36 @@ func (c *cmd) traceResult(input string, key *records.Key, kept *keptPhotos, foun
 			if err != nil {
 				gone = " (not there now)"
 			}
-			fmt.Fprintf(&out, "Photo: %s\nMade: %s\nSigned copy: %s%s\n", api.Printable(details.PhotoName),
-				details.Made.Local().Format(time.DateOnly), api.Printable(details.CopyPath), gone)
+			fmt.Fprintf(both, "Photo: %s\nMade: %s\n", api.Printable(details.PhotoName), details.Made.Local().Format(time.DateOnly))
+			fmt.Fprintf(&out, "Signed copy: %s%s\n", api.Printable(details.CopyPath), gone)
+			fmt.Fprintf(&report, "Signed copy: %s\n", api.Printable(filepath.Base(details.CopyPath)))
 		}
 	}
-	p := c.errp
-	fmt.Fprintf(&msg, "Copies checked: %d.\n", found.checked)
+	checked := fmt.Sprintf("Copies checked: %d.\n", found.checked)
+	var missed []string // what was not compared
 	if skipped > 0 {
-		fmt.Fprintf(&msg, "%sSkipped %s made with another fingerprint model.\n", p.mark("!", p.warn), countRecords(skipped))
+		missed = append(missed, fmt.Sprintf("Skipped %s made with another fingerprint model.\n", countRecords(skipped)))
 	}
 	if unopened > 0 {
-		fmt.Fprintf(&msg, "%s%s could not be opened, so not compared.", p.mark("!", p.warn), countRecords(unopened))
+		line := countRecords(unopened) + " could not be opened, so not compared."
 		if key == nil {
-			fmt.Fprintf(&msg, " Sealed records need your records key: pass --key-file or set %s.", recordsKeyEnv)
+			line += fmt.Sprintf(" Sealed records need your records key: pass --key-file or set %s.", recordsKeyEnv)
 		}
-		msg.WriteString("\n")
+		missed = append(missed, line+"\n")
 	}
-	fmt.Fprintf(&msg, "%s\n", said.caveat)
+	caveats := said.caveat + "\n"
 	if advice := reasons[why].advice; advice != "" {
-		fmt.Fprintf(&msg, "%s\n", advice)
+		caveats += advice + "\n"
 	}
-	result["_stdoutText"], result["_stderr"] = out.String(), msg.String()
-	return result
+	msg := checked
+	for _, line := range missed {
+		msg += c.errp.mark("!", c.errp.warn) + line
+	}
+	result["_stdoutText"], result["_stderr"] = out.String(), msg+caveats
+	fmt.Fprintf(&report, "%s\nPicture traced: %s\nSHA-256: %x\n%s%s", caveats, api.Printable(filepath.Base(input)),
+		sha256.Sum256(picture), checked, strings.Join(missed, ""))
+	// A text editor also breaks a line at these two, which Printable leaves as they are.
+	return result, strings.NewReplacer("\u2028", " ", "\u2029", " ").Replace(report.String())
 }
 
 func countRecords(n int) string {
