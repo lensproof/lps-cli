@@ -123,6 +123,9 @@ func runCopy(ctx context.Context, c *cmd, args []string) (map[string]any, *failu
 		return nil, f
 	}
 	defer release()
+	if f := refuseReplaced(store, key); f != nil {
+		return nil, f
+	}
 	// A new photo's key comes with its first answer, so a second copy of it waits for that.
 	unlock, err := store.Lock(ctx, fileDigest, func() { c.note("Waiting for another lps copy of this photo.") })
 	switch {
@@ -392,6 +395,23 @@ func findPhotoKey(store records.Store, key *records.Key, digest, from string) (r
 // fileForgotten is what a delete takes that an import does not give back: which file the photo
 // was, and with it the photo key of the next copy.
 const fileForgotten = " After a delete, lps no longer knows which file the photo was. To copy that file again, add --photo-key-from <a record of it>. Without it the copy gets a new photo key and can be billed again."
+
+// refuseReplaced refuses a key that lps records rotate has replaced: the copy's record would stay
+// behind on it, where the new key cannot trace it.
+func refuseReplaced(store records.Store, key *records.Key) *failure {
+	if key == nil {
+		return nil
+	}
+	by, err := store.ReplacedBy(key.ID())
+	switch {
+	case err != nil:
+		return storeFailure(err)
+	case by != "":
+		return fail(exitRefused, "records_key_replaced", fmt.Sprintf("lps records rotate moved the records here from this key, key id %s, to key id %.64q. Nothing was sent.", key.ID(), by)).
+			hint("Set " + recordsKeyEnv + " to the new key file, or pass it with --key-file.")
+	}
+	return nil
+}
 
 // keptInTheWay is the refusal when what is kept here would not let a copy be traced or kept.
 func keptInTheWay(what string) *failure {

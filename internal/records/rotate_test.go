@@ -129,6 +129,12 @@ func TestRotateMovesEveryPhotoPartAndLabel(t *testing.T) {
 	}
 	other.opensWith(t, s, to)
 	after := files(t, s)
+	// The one new file says which key took the old one's place.
+	note := filepath.Join(s.Dir, "replaced", from.ID())
+	if after[note] != to.ID() {
+		t.Errorf("the note of the replaced key holds %q", after[note])
+	}
+	delete(after, note)
 	if !slices.Equal(slices.Sorted(maps.Keys(before)), slices.Sorted(maps.Keys(after))) {
 		t.Fatalf("files came or went:\n%v\n%v", slices.Sorted(maps.Keys(before)), slices.Sorted(maps.Keys(after)))
 	}
@@ -199,6 +205,33 @@ func TestRotateAgainChangesNothingAndFinishesAMixedStore(t *testing.T) {
 	}
 	a.opensWith(t, s, to)
 	b.opensWith(t, s, to)
+}
+
+// Running the same rotation again also notes the replaced key after an lps that did not. With
+// nothing sealed here, as in a wrong folder, no key was replaced.
+func TestRotateNotesTheKeyItReplaced(t *testing.T) {
+	s, from, to := Store{Dir: filepath.Join(t.TempDir(), "records")}, newKey(t), newKey(t)
+	replaced := func(want string) {
+		t.Helper()
+		if by, err := s.ReplacedBy(from.ID()); err != nil || by != want {
+			t.Errorf("replaced by %q %v, want %q", by, err, want)
+		}
+	}
+	must(t, s.Prepare())
+	rotate(t, s, from, to)
+	replaced("")
+	keep(t, s, from, "Ana")
+	rotate(t, s, from, to)
+	must(t, os.RemoveAll(filepath.Join(s.Dir, "replaced")))
+	replaced("")
+	rotate(t, s, from, to)
+	replaced(to.ID())
+	// A note that cannot be read is not taken for none.
+	must(t, os.Remove(filepath.Join(s.Dir, "replaced", from.ID())))
+	must(t, os.Mkdir(filepath.Join(s.Dir, "replaced", from.ID()), 0o700))
+	if by, err := s.ReplacedBy(from.ID()); err == nil {
+		t.Errorf("a folder in place of the note: %q and no error", by)
+	}
 }
 
 // sealRaw seals one envelope as anyone with the public key can, whatever it holds.

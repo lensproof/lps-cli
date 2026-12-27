@@ -382,6 +382,13 @@ exports and old backups still need it.
 - `record_does_not_open`, `record_unreadable`: the file is damaged, or it is not where it belongs. Put it
   back from a backup. Then run the command again.
 
+### `records_key_replaced` (exit 5)
+
+`lps records rotate` moved the records in this folder from the key that you gave to `lps copy` to
+another one. The message has both key ids. Nothing was sent. Set `LPS_RECORDS_KEY` to the new key
+file, or pass it with `--key-file`. If you want the old key back, rotate to it. If the new key file is
+lost, make another key with `lps records key new` and use that one.
+
 ### `records_busy` (exit 6)
 
 `lps records rotate` and `lps records delete` cannot run at the same time as each other, or as

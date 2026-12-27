@@ -29,6 +29,7 @@ import (
 //	index/<sha256 of a file>/<photoId>   every id that file's records are kept under
 //	locks/<sha256 of a file>
 //	locks/store                          the lock on the whole folder
+//	replaced/<keyId>                     the id of the key that Rotate moved that key's records to
 type Store struct{ Dir string }
 
 // Details is what lps copy keeps of one copy beside who it is for. It stays on this computer.

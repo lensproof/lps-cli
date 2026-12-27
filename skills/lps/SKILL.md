@@ -123,6 +123,7 @@ Branch on `error.code`. Full guide: `lps help troubleshooting`.
 - `no_records_key`, `key_file_unreadable`, `key_file_shared`: no usable records key. Ask the person to name the key file or fix it. Do not switch to `--plain-record` on your own.
 - `record_not_found`: exit 5. There is no trace record to work with. Tell the person. A copy made in the console or elsewhere can be read in with `lps records import`.
 - `record_other_key`, `record_does_not_open`, `record_unreadable`: exit 5. The records do not open with this key file. Ask the person which one they were sealed to. From `lps records import`, `skipped` names each file and why, and the rest were kept.
+- `records_key_replaced`: exit 5. The records here were moved to another key, and nothing was sent. Ask the person for the new key file. Never rotate back on your own.
 - `records_busy`: exit 6. `lps records rotate` or `lps records delete` and another command need the records folder at the same time. Rerun later.
 - `storage_not_enabled`: exit 5. An organization admin has to turn storage on. Never do that for them.
 - `sealing_key_changed`, `photo_not_found`, `record_limit_reached`: exit 5 from `lps records save`. Report `photos` and `skipped`, and keep the records on this computer. For `sealing_key_changed`, tell the person that `lps records rotate` can seal them to the current key.

@@ -37,9 +37,10 @@ type Skipped struct {
 //
 // A file that cannot be read or opened is listed in Skipped and left. A file that cannot be
 // written stops the run, as ctx does between files, and what was done comes back with the
-// error. The caller holds the store with HoldStore.
+// error. When nothing sealed was left, ReplacedBy says so of from. The caller holds the store with
+// HoldStore.
 func (s Store) Rotate(ctx context.Context, from, to *Key) (done Rotation, err error) {
-	if err := s.private(); err != nil {
+	if err := s.private(replacedDir); err != nil {
 		return done, err
 	}
 	photos, err := os.ReadDir(s.Dir)
@@ -47,6 +48,10 @@ func (s Store) Rotate(ctx context.Context, from, to *Key) (done Rotation, err er
 		return done, nil
 	}
 	if err != nil {
+		return done, err
+	}
+	// Records go to this key from here on, also when an earlier rotation replaced it.
+	if err := os.Remove(s.replacedNote(to.ID())); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return done, err
 	}
 	for _, photo := range photos {
@@ -62,7 +67,34 @@ func (s Store) Rotate(ctx context.Context, from, to *Key) (done Rotation, err er
 			}
 		}
 	}
-	return done, nil
+	if len(done.Skipped) > 0 || done.Photos+done.Labels+done.Already == 0 {
+		return done, nil
+	}
+	note := s.replacedNote(from.ID())
+	if err := mkdirPrivate(filepath.Dir(note)); err != nil {
+		return done, err
+	}
+	return done, replaceFile(note, []byte(to.ID()), func([]byte) error { return nil })
+}
+
+// replacedDir holds a file for each key that a rotation replaced, named by its id, with the id of
+// the new key in it.
+const replacedDir = "replaced"
+
+func (s Store) replacedNote(keyID string) string { return filepath.Join(s.Dir, replacedDir, keyID) }
+
+// ReplacedBy is the id of the key that Rotate moved every record of keyID to, or "" when keyID was
+// not replaced. A record sealed to a replaced key would be left behind on it. The caller holds the
+// store or shares it.
+func (s Store) ReplacedBy(keyID string) (string, error) {
+	if err := s.private(replacedDir); err != nil {
+		return "", err
+	}
+	data, err := ReadFile(s.replacedNote(keyID))
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	return string(data), err
 }
 
 // rotatePhoto does one photo's folder, and counts into done.

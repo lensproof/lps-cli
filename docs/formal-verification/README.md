@@ -56,7 +56,7 @@ When a finding is fixed, make its guard a constant that is `TRUE` in `<Model>.cf
 
 | Model | Finding | State |
 |---|---|---|
-| RecordsRotation | `finding-old-key-after-rotate`: a copy made with the old key after rotate has ended keeps its record under the old key, and `lps copy` does not say so | open |
+| RecordsRotation | A copy made with the old key after rotate had ended kept its record under the old key (`mutant-old-key-after-rotate`) | fixed 2026-12-28 |
 | SigningKey | A run recorded how its send ended on the key of another run (`mutant-outcome-on-another-key`) | fixed 2026-12-27 |
 | SigningKey | Two runs wrote the entry over each other (`mutant-journal-unlocked`, `mutant-newest-key-overwritten`) | fixed 2026-12-27 |
 | SigningKey | After a day of sleep, a retry or a first send went out with a key that the API had forgotten (`mutant-retry-with-old-key`, `mutant-retry-forgets-other-runs`, `mutant-first-send-with-old-key`) | fixed 2026-12-27 |

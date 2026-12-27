@@ -229,6 +229,10 @@ func TestCopyInAHalfRotatedFolderSendsNothing(t *testing.T) {
 		if _, err := h.store.Rotate(context.Background(), h.key, next); err != nil {
 			t.Fatal(err)
 		}
+		// One that was stopped has not noted that the old key was replaced.
+		if err := os.RemoveAll(filepath.Join(h.store.Dir, "replaced")); err != nil {
+			t.Fatal(err)
+		}
 		back := labelFile
 		if moved == "the label" {
 			back = photoFile

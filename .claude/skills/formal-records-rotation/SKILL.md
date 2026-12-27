@@ -52,7 +52,6 @@ FORMAL_WORKERS=1 scripts/formal-verify.sh RecordsRotation     # slower, with the
 |---|---|
 | `PASS RecordsRotation` | The model of the code keeps every property. |
 | `CAUGHT` | A mutant breaks its property, as it must. |
-| `FINDING` | An open finding still happens. |
 | `FAIL`, `MISSED` | A problem. Read the path before you change anything. |
 
 ## Properties
@@ -79,18 +78,7 @@ Each constant is one guard in the code. It is `TRUE` in the configuration that d
 | `RerunSkipsMoved` | A file that is on the new key already counts as done, not as a failure. | `rerun-stumbles` |
 | `JournalMovesToo` | Rotate also moves the entries of unfinished copies. | `journal-left-behind` |
 | `SkippedIsSaid` | Rotate does not say that all is done when a file was left. | `skipped-not-said` |
-
-## Open finding
-
-`finding-old-key-after-rotate` breaks `NewKeyOpensAll`. The steps:
-
-1. `lps records rotate` moves every file and says that all moved.
-2. `lps copy` of a new photo runs with the old key. It waited for rotate, or its terminal still has the old `LPS_RECORDS_KEY`.
-3. It exits 0, and the new record is sealed to the old key.
-4. With the new key, `lps records list` shows that copy without its label, and says that one label does not open.
-
-Running the same rotate again moves it. Nothing is lost while the old key file is kept. Reproduced with the built
-binary on 2026-12-27.
+| `ReplacedKeyIsRefused` | A copy with a key that rotate has replaced is refused before it is billed. | `old-key-after-rotate` |
 
 ## Read a result
 
@@ -122,4 +110,5 @@ A pass holds for the modeled steps and bounds. It does not replace the Go tests.
 
 - Two copies one after another, two photos, two labels, one damaged label and two stops.
 - Commands that only read (`trace`, `records list`, `records export`, `records save`) take no lock. They can see a photo on the new key and its label still on the old one, and say so. That is not modeled.
+- Not modeled: a rotation back to a key that was replaced before (`TestCopyRefusesAKeyThatARotationReplaced`), and `lps records import`, which still takes a replaced key because old exports open only with it. Its records are then on that key until rotate runs again.
 - Not modeled: `lps records delete` (it takes the same lock as rotate), plain records, a third key, records saved with Lens Proof, which stay on the old key, and the move of the journal from the cache folder of an lps before v0.7.0 (`internal/journal/takeover.go`), which happens before the entries are sealed again.
