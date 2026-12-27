@@ -211,7 +211,9 @@ Nothing was sent.
   this computer and lps never sends it. Back it up: without it, nobody can open your sealed records.
 - You have one: set `LPS_RECORDS_KEY` to its path, or pass `--key-file <file>`.
 - `lps copy` can also work without a key. `--plain-record` keeps the record and the label unsealed, in
-  files that only you can read.
+  files that only you can read. `lps records import` takes the same flag for a trace record.
+- `lps records import --plain-record` can report this for a copy that is kept here sealed and has no
+  label. Leave out `--plain-record`, so that the label can be sealed beside the record.
 
 ### `key_file_shared`, `key_file_unreadable` (exit 5)
 
@@ -253,6 +255,9 @@ The API made the copy, and lps could not keep its trace record. A copy without a
 traced, so lps did not write the copy either. It may be billed. Fix the records folder, then run the
 same command again, without `--new-copy`.
 
+From `lps records import` it exits `5`, and `skipped` names the file whose record could not be kept.
+Nothing was sent or billed. Fix what the message says, then run the import again.
+
 ### `records_folder_unusable` (exit 5)
 
 lps cannot read or write the folder that holds the trace records, or a file in it is damaged. The
@@ -285,14 +290,17 @@ Before you stop looking:
   (`recordsNotOpened`), and how many were made with another fingerprint model
   (`recordsSkippedForModel`).
 - Add `--remote` if copies were made on another computer and saved with Lens Proof.
+- For copies made in the Sign console, or on another computer and not saved, read their record
+  files in with `lps records import <file>`.
 
 ### `record_not_found` (exit 5)
 
 There is no trace record to work with. `lps trace` found none to compare with, or `lps records delete`
 found none for that photo id, or `lps records rotate` found nothing sealed in the records folder. Run
 `lps records list`. Records are kept for each computer and user, and
-`LPS_RECORDS_DIR` can name another folder. A copy made elsewhere needs its record from there, or
-`--remote`.
+`LPS_RECORDS_DIR` can name another folder. A copy made in the Sign console or on another computer
+needs its record from there: `lps records import <file>` reads it in. `--remote` covers the records
+saved with Lens Proof.
 
 ### `record_other_key`, `record_does_not_open`, `record_unreadable` (exit 5)
 
@@ -302,6 +310,11 @@ From `lps copy`, it can also mean that `lps records rotate` stopped before it wa
 again first.
 `record_does_not_open` means that the key is wrong or the record was changed.
 `record_unreadable` means that the file is not a record, or a part of it is missing.
+
+From `lps records import`, `skipped` names each file that was left out, with its code and the reason,
+and the rest were kept. It takes a trace record or a file of `lps records export`. A sealed record on
+its own is not one of those: `lps records open` makes a trace record of it, which can be imported. A
+`.pem` file is never read.
 
 ## Changing the records key
 
@@ -322,9 +335,9 @@ exports and old backups still need it.
 
 ### `records_busy` (exit 6)
 
-`lps records rotate` cannot run at the same time as `lps copy` or `lps records delete`. This command
-waited for the other one until `--timeout`, and then stopped. It sent nothing and changed nothing. Run it
-again when the other one has finished.
+`lps records rotate` cannot run at the same time as `lps copy`, `lps records import` or
+`lps records delete`. This command waited for the other one until `--timeout`, and then stopped. It sent
+nothing and changed nothing. Run it again when the other one has finished.
 
 ## Saved records
 

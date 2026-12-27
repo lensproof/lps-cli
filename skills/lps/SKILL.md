@@ -29,6 +29,12 @@ the exit code and `error.code`, never on `error.message`.
   match. Read `verdict` or the exit code. `--report <path>` also writes the answer to a text file
   and reports `reportPath`. Use it only when the person asks for a file. The file names who the
   copy is for.
+- `lps records import <file>... --json` reads record files into the records folder, so that
+  `lps trace` can use copies made in the Sign console or on another computer. A file is a trace
+  record or an export from `lps records export`. Offline and not billed. It reports `copiesKept`,
+  `alreadyHere`, `labelsKept`, `copies` and `skipped`, and exits 5 when anything was skipped.
+  `--for <label>` names who the copies of trace records are for. Pass the paths, and do not open
+  the files: a trace record is a secret. It needs a records key, as `lps copy` does.
 - `lps records list --json` lists the copies made on this computer. Offline, unless you add
   `--remote`, which lists the saved photos.
 - `lps records save --json` saves the sealed records with Lens Proof. Not billed. `photos` lists
@@ -96,8 +102,8 @@ Branch on `error.code`. Full guide: `lps help troubleshooting`.
 - `unsupported_photo_type`, `photo_size_unsupported`, `photo_type_unsupported`, `unreadable_file`, `copy_too_large`, `location_not_removable`: exit 5. This photo cannot be used as it is. Tell the person.
 - `photo_not_markable`: exit 5. One more try can work, because each copy gets a new mark. In a starter workspace, ask first.
 - `no_records_key`, `key_file_unreadable`, `key_file_shared`: no usable records key. Ask the person to name the key file or fix it. Do not switch to `--plain-record` on your own.
-- `record_not_found`: exit 5. There is no trace record to work with. Tell the person.
-- `record_other_key`, `record_does_not_open`, `record_unreadable`: exit 5. The records do not open with this key file. Ask the person which one they were sealed to.
+- `record_not_found`: exit 5. There is no trace record to work with. Tell the person. A copy made in the console or elsewhere can be read in with `lps records import`.
+- `record_other_key`, `record_does_not_open`, `record_unreadable`: exit 5. The records do not open with this key file. Ask the person which one they were sealed to. From `lps records import`, `skipped` names each file and why, and the rest were kept.
 - `records_busy`: exit 6. `lps records rotate` and another command need the records folder at the same time. Rerun later.
 - `storage_not_enabled`: exit 5. An organization admin has to turn storage on. Never do that for them.
 - `sealing_key_changed`, `photo_not_found`, `record_limit_reached`: exit 5 from `lps records save`. Report `photos` and `skipped`, and keep the records on this computer. For `sealing_key_changed`, tell the person that `lps records rotate` can seal them to the current key.

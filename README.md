@@ -93,6 +93,32 @@ picture's SHA-256 and the file names of your photo, the signed copy and the pict
 folders, the copy's name or a key. When the answer is none, it can still name your photo. Only your user can read the file that `lps` writes, and `--force` replaces a
 report that is already there.
 
+### Copies made in the console or on another computer
+
+`lps trace` can use a copy only when its record is here. `lps records import` reads record files
+into the records folder:
+
+```sh
+lps records import "2026-12-26_harbour--Dana Reyes-trace.json"   # a record saved in the Sign console
+lps records import records-export.json                           # from lps records export
+```
+
+It takes two kinds of file and tells them apart by what they hold, not by their name:
+
+- **A trace record**, as the Sign console saves it and `lps records open` writes it. It is sealed to
+  your records key, or kept unsealed with `--plain-record`. The copy's label is `--for <label>`, or
+  else the person in a console file name. The file has no source photo, so `lps trace` shows who the
+  copy is for, and no photo name, date or path. The file still holds its secrets unsealed, so keep it
+  somewhere safe or delete it.
+- **An export** from `lps records export`, with or without `--remote`. It needs the records key that
+  its records were sealed to. Records and labels are kept as they are. `--for` and `--plain-record`
+  do not apply to it.
+
+It sends nothing, needs no API key and is not billed. It never changes the files you give it, and it
+never reads a `.pem` file. A copy that is here already stays as it is, and gets the label when it has
+none. A file or a record that it cannot use is named and skipped, the rest are kept, and it exits
+`5`. Running the same command again is safe.
+
 What each command sends, and what is billed:
 
 | Command | Sends | Billed |
@@ -102,6 +128,7 @@ What each command sends, and what is billed:
 | `lps records save` | Your sealed records, one request for each copy (and a usage read for records sealed locally when `--org` is omitted). | No. |
 | `lps records list`, `export` and `delete` with `--remote` | A request to list, or a photo id. | No. |
 | `lps trace --remote` | The same as `lps trace`, and requests to list and read the saved records. | No. |
+| `lps records import` | Nothing. | No. |
 | Every other `lps records` action | Nothing. | No. |
 
 - **The label stays here.** `--for` is never sent, and never put in a file name. The file name of
@@ -170,8 +197,9 @@ Keep the old key file:
 - **Old exports and backups** open only with the old key.
 
 To move a saved photo to the new key, delete it with `lps records delete <photoId> --remote` and save it
-again. That delete also removes copies that were made on another computer, and `lps` cannot put them
-back. So first check that each copy id it names is in `lps records list` here.
+again. That delete also removes copies that were made on another computer, and `lps` can save them again
+only when their records are here. So first check that each copy id it names is in `lps records list` here.
+`lps records import` reads in records from the other computer.
 
 A new key does not undo a leak. Someone who had the old key file and your old records can still read what
 was in them. That includes the photos' own keys, which do not change.
