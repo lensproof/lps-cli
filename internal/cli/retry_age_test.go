@@ -6,7 +6,9 @@ package cli
 //   - It reads the age of the key from the monotonic clock, which stands still during sleep.
 //   - It tells the caller to run the same command again for a free replay, which the journal
 //     then refuses, or which is billed when the caller's own key is in the command.
-//   - It stops a retry that cannot bill twice, because the API never admitted the key.
+//   - It takes its own refusals to mean the key was never billed, when another run on the same
+//     file has sent it since.
+//   - It leaves a key that the API never admitted unusable.
 
 import (
 	"context"
@@ -143,16 +145,53 @@ func TestTheAgeOfAKeyIsWallTime(t *testing.T) {
 	}
 }
 
-func TestAKeyTheAPINeverAdmittedIsRetriedAfterALongSleep(t *testing.T) {
-	// A refusal before admission binds no key, so the retry is the key's first admission.
+func TestARunThatSleptDoesNotSendAKeyAnotherRunMayHaveBeenBilledFor(t *testing.T) {
+	// Run a is refused before admission and waits. Run b, on the same file, takes the same key,
+	// may be billed, and loses the answer. Then the computer sleeps past the key's life at the
+	// API. Nothing of a's was admitted, and b's was.
+	lost := reply{hangUp: true}
+	api := newAPI(t, reply{status: 429, code: "rate_limited_per_minute", headers: map[string]string{"Retry-After": "30"}},
+		approvedUsage, lost, lost, lost, lost, lost, reply{body: signedJPEG})
+	a, b := newHarness(t, api), newHarness(t, api)
+	b.vars["LPS_STATE_DIR"] = a.state
+	a.sleep = func(ctx context.Context, d time.Duration) error {
+		if code := b.run("sign", b.file("a.jpg", jpeg), "--json"); code != exitTryLater {
+			t.Errorf("run b: exit %d %s", code, b.stdout.String())
+		}
+		a.pass(25 * time.Hour)
+		return ctx.Err()
+	}
+	in := a.file("a.jpg", jpeg)
+	code := a.run("sign", in, "--json")
+	if n := sends(api, 0); n != 6 || code != exitTryLater {
+		t.Fatalf("%d sends and exit %d, want 6 (1 of a, 5 of b) and %d\n%s", n, code, exitTryLater, a.stdout.String())
+	}
+	if hint := hintOf(a.json()); strings.Contains(hint, "replay") || strings.Contains(hint, "--idempotency-key") {
+		t.Fatalf("hint = %q", hint)
+	}
+	// a's next run reads b's send from the journal.
+	sent := len(api.requests())
+	if code := a.run("sign", in, "--json"); code != exitNeedsNewKey || errCode(a.json()) != "needs_new_key" || len(api.requests()) != sent {
+		t.Fatalf("rerun: exit %d %s", code, a.stdout.String())
+	}
+}
+
+func TestAKeyTheAPINeverAdmittedIsSentByTheNextRunAfterALongSleep(t *testing.T) {
+	// A refusal before admission binds no key. The run that slept stops, because it cannot
+	// know what other runs did with the key. The next one reads the journal and sends it.
 	api := newAPI(t, reply{status: 503, code: "server_busy", headers: map[string]string{"Retry-After": "2"}}, reply{body: signedJPEG})
 	h := newHarness(t, api)
 	h.sleep = func(ctx context.Context, d time.Duration) error {
 		h.pass(25 * time.Hour)
 		return ctx.Err()
 	}
-	if code := h.run("sign", h.file("a.jpg", jpeg), "--json"); code != exitOK || sends(api, 0) != 2 {
-		t.Fatalf("%d sends and exit %d, want 2 and 0\n%s", sends(api, 0), code, h.stdout.String())
+	in := h.file("a.jpg", jpeg)
+	if code := h.run("sign", in, "--json"); code != exitTryLater || sends(api, 0) != 1 {
+		t.Fatalf("%d sends and exit %d, want 1 and %d\n%s", sends(api, 0), code, exitTryLater, h.stdout.String())
+	}
+	key := h.json()["idempotencyKey"]
+	if code := h.run("sign", in, "--json"); code != exitOK || sends(api, 0) != 2 || h.json()["idempotencyKey"] != key {
+		t.Fatalf("rerun: %d sends, exit %d %s", sends(api, 0), code, h.stdout.String())
 	}
 }
 
