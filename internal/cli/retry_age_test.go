@@ -1,6 +1,6 @@
 package cli
 
-// Ways an automatic retry can cost a user money after the computer slept, or a wait ran long:
+// Ways a send can cost a user money after the computer slept, or a wait or a check ran long:
 //   - It sends a key that the API may have forgotten, 24 hours after admitting it, and the API
 //     bills it as a new request.
 //   - It reads the age of the key from the monotonic clock, which stands still during sleep.
@@ -8,10 +8,14 @@ package cli
 //     then refuses, or which is billed when the caller's own key is in the command.
 //   - It takes its own refusals to mean the key was never billed, when another run on the same
 //     file has sent it since.
+//   - It checks the age before a retry and not before the first send, which can come long after
+//     the run took the key.
 //   - It leaves a key that the API never admitted unusable.
 
 import (
+	"bytes"
 	"context"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -192,6 +196,80 @@ func TestAKeyTheAPINeverAdmittedIsSentByTheNextRunAfterALongSleep(t *testing.T) 
 	key := h.json()["idempotencyKey"]
 	if code := h.run("sign", in, "--json"); code != exitOK || sends(api, 0) != 2 || h.json()["idempotencyKey"] != key {
 		t.Fatalf("rerun: %d sends, exit %d %s", sends(api, 0), code, h.stdout.String())
+	}
+}
+
+func TestAFirstSendIsNotMadeWithAKeyThatGrewOldInTheUsageCheck(t *testing.T) {
+	unanswered := reply{status: 500, code: "internal_error"}
+	for name, tc := range map[string]struct {
+		key   string        // --idempotency-key; without one, an earlier run lost its answer
+		slept time.Duration // while the usage check is in flight
+		usage reply         // what it answers after that
+	}{
+		"a rerun at 22h":                       {slept: 3 * time.Hour, usage: approvedUsage},
+		"a rerun whose check then got none":    {slept: 3 * time.Hour, usage: unanswered},
+		"the caller's own key, from the start": {key: "job-42", slept: 25 * time.Hour, usage: approvedUsage},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// The earlier run gets no answer from usage either, so this run has to ask again.
+			api := newAPI(t, reply{hangUp: true}, unanswered)
+			h := newHarness(t, api)
+			args := []string{"sign", h.file("a.jpg", jpeg), "--json"}
+			if tc.key != "" {
+				args = append(args, "--idempotency-key", tc.key)
+			} else {
+				h.run(args...)
+				h.pass(22 * time.Hour)
+			}
+			before := len(api.requests())
+			api.answer = func(g got) reply {
+				if g.path == "/v1/usage" {
+					h.pass(tc.slept)
+					return tc.usage
+				}
+				return reply{body: signedJPEG}
+			}
+			code := h.run(args...)
+			if n := sends(api, before); n != 0 || code != exitNeedsNewKey || errCode(h.json()) != "needs_new_key" {
+				t.Fatalf("%d sends and exit %d, want 0 and %d\n%s", n, code, exitNeedsNewKey, h.stdout.String())
+			}
+			if hint := hintOf(h.json()); strings.Contains(hint, "replay") || !strings.Contains(hint, "lps usage") ||
+				!strings.Contains(hint, "--new-key") || tc.key != "" != strings.Contains(hint, "--idempotency-key") {
+				t.Fatalf("hint = %q", hint)
+			}
+		})
+	}
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (w writerFunc) Write(p []byte) (int, error) { return w(p) }
+
+func TestAKeyNeverSeenAdmittedIsNotSentFirstByARunThatSlept(t *testing.T) {
+	// An earlier run was refused before admission, so this run takes the key as never sent. The
+	// computer sleeps a day between taking it and sending it, and lps says so on the way.
+	api := newAPI(t, reply{status: 403, code: "key_expired"}, reply{body: signedJPEG})
+	h := newHarness(t, api)
+	in := h.file("a.jpg", jpeg)
+	h.run("sign", in, "--json")
+	var stderr bytes.Buffer
+	code := Run(context.Background(), []string{"sign", in}, Env{
+		Getenv: func(k string) string { return h.vars[k] },
+		Now:    h.clock,
+		Stdout: io.Discard,
+		Stderr: writerFunc(func(p []byte) (int, error) {
+			if strings.Contains(string(p), "Reusing this file's Idempotency-Key") {
+				h.pass(25 * time.Hour)
+			}
+			return stderr.Write(p)
+		}),
+	})
+	if n := sends(api, 1); n != 0 || code != exitTryLater || !strings.Contains(stderr.String(), "did not send") {
+		t.Fatalf("%d sends and exit %d, want 0 and %d\n%s", n, code, exitTryLater, stderr.String())
+	}
+	// The refused run left nothing that may have been billed, so the next one sends the key.
+	if code := h.run("sign", in, "--json"); code != exitOK || sends(api, 1) != 1 {
+		t.Fatalf("rerun: %d sends, exit %d %s", sends(api, 1), code, h.stdout.String())
 	}
 }
 
