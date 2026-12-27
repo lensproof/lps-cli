@@ -102,7 +102,22 @@ type upload struct {
 // has the half of the first, whose part of the photo u sends. A photo that was imported can have
 // a half that is not the photo's. The error is why one does not open, or that ctx ended.
 func (u *upload) together(ctx context.Context, store records.Store, key *records.Key, madeHere map[string]bool) (bool, error) {
-	if !slices.ContainsFunc(u.from, func(e records.Entry) bool { return !madeHere[e.PhotoID] }) || len(u.from) < 2 {
+	if len(u.from) < 2 {
+		return true, nil
+	}
+	others := false
+	for _, e := range u.from {
+		made := madeHere[e.PhotoID]
+		if made {
+			// One id can hold an unsealed photo too, and it can be that one which was made here.
+			var err error
+			if made, err = likeUnsealed(ctx, store, key, e); err != nil {
+				return false, err
+			}
+		}
+		others = others || !made
+	}
+	if !others {
 		return true, nil
 	}
 	_, first, err := openPrint(store, key, u.from[0])
@@ -119,6 +134,23 @@ func (u *upload) together(ctx context.Context, store records.Store, key *records
 		}
 	}
 	return true, nil
+}
+
+// likeUnsealed says whether the sealed photo at e has the half of the unsealed one under its id.
+// It has when there is none.
+func likeUnsealed(ctx context.Context, store records.Store, key *records.Key, e records.Entry) (bool, error) {
+	if _, err := store.PlainPhotoOf(e.PhotoID); errors.Is(err, fs.ErrNotExist) {
+		return true, nil
+	}
+	_, unsealed, err := openPrint(store, nil, records.Entry{PhotoID: e.PhotoID})
+	if err != nil {
+		return false, nil
+	}
+	_, sealed, err := openPrint(store, key, e)
+	if err != nil {
+		return false, nil
+	}
+	return sameHalf(ctx, unsealed, sealed)
 }
 
 func sealedLocally(e records.Entry) bool {
@@ -350,12 +382,6 @@ func (c *cmd) recordsSave(ctx context.Context, rf recordsFlags, store records.St
 		madeHere, err := store.MadeHere()
 		if err != nil {
 			return nil, storeFailure(err)
-		}
-		for _, e := range entries {
-			// One id can hold an unsealed photo that was made here and a sealed one that was not.
-			if !e.Sealed {
-				delete(madeHere, e.PhotoID)
-			}
 		}
 		for _, u := range planned {
 			row := savedRow{PhotoID: u.copies[0].PhotoID, LocalPhotoID: u.localID}

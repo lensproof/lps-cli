@@ -18,6 +18,7 @@ import (
 	"image"
 	"io"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -58,6 +59,52 @@ func TestAnImportedPhotoBesideAnUnsealedOneIsNotMadeHere(t *testing.T) {
 				t.Errorf("sent %d records of the photo", n)
 			}
 		})
+	}
+}
+
+// All of one's own: an unsealed copy, a sealed one of the same file, and one of a changed file.
+func TestAnUnsealedCopyOfOnesOwnDoesNotStopSave(t *testing.T) {
+	h := newSavedHarness(t)
+	mine := ownShot()
+	changed := mine
+	changed.picture = scene(3)
+	from := h.recordFile("from.json", h.trace(mine, "org_SENDER"))
+	h.copies("photo.jpg", from, h.trace(mine, testOrg), nil, "--plain-record", "--for", "Ann")
+	first, second := h.trace(mine, testOrg), h.trace(changed, testOrg)
+	record := func(trace records.Trace) *records.Record {
+		r, err := h.key.Seal(testOrg, trace, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &r
+	}
+	h.copies("photo.jpg", from, first, record(first), "-o", filepath.Join(h.dir, "second.jpg"))
+	h.copies("changed.jpg", from, second, record(second), "--for", "Sam")
+	if there, err := h.store.SealedOf(records.PhotoID(mine.key, testOrg), ""); err != nil || there.Photo == "" {
+		t.Fatal("the sealed photo is not under the id of the unsealed one, so this proves nothing:", err)
+	}
+	h.do(exitOK, "", "records", "save", "--org", testOrg)
+	if got := h.opened(records.PhotoID(mine.key, testOrg)); !slices.Equal(got, sorted(first.Name, second.Name)) {
+		t.Errorf("saved %d copies", len(got))
+	}
+}
+
+// A run that was suspended while it held the lock costs an import one wait, not one a photo.
+func TestAHeldLockIsWaitedForOnce(t *testing.T) {
+	defer func(was time.Duration) { photosWait = was; photosHeld.Store(false) }(photosWait)
+	photosWait = 300 * time.Millisecond
+	h := newTraceHarness(t)
+	unlock, err := h.store.HoldPhotos(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	start := time.Now()
+	for range 10 {
+		holdPhotos(context.Background(), h.store)()
+	}
+	if took := time.Since(start); took < photosWait || took > 4*photosWait {
+		t.Errorf("10 photos waited %v", took)
 	}
 }
 

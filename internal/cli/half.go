@@ -21,6 +21,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/lensproof/lps-cli/internal/records"
@@ -91,15 +92,25 @@ func keptApart(store records.Store, photoKey []byte, encoded string) (ids, all [
 	return ids, all, nil
 }
 
+var photosWait = 10 * time.Second
+
+// photosHeld says that this run has waited for the lock in vain.
+var photosHeld atomic.Bool
+
 // holdPhotos keeps two runs from choosing one photo id for two halves. It goes on after 10
-// seconds, because a run that was suspended may hold the lock and this copy can be billed already.
+// seconds, and does not wait again in this run, because a run that was suspended may hold the lock and this copy can be billed already.
 func holdPhotos(ctx context.Context, store records.Store) (unlock func()) {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	if unlock, err := store.HoldPhotos(ctx); err == nil {
-		return unlock
+	if photosHeld.Load() {
+		return func() {}
 	}
-	return func() {}
+	waiting, cancel := context.WithTimeout(ctx, photosWait)
+	defer cancel()
+	unlock, err := store.HoldPhotos(waiting)
+	if err != nil {
+		photosHeld.Store(true)
+		return func() {}
+	}
+	return unlock
 }
 
 // traceHalf is the half that a trace record holds.
