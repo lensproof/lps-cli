@@ -107,7 +107,7 @@ func TestTransitions(t *testing.T) {
 						t.Fatal(err)
 					}
 				case "deliveredCopy":
-					if err := j.DeliveredCopy("file1", "/copy.jpg", false); err != nil {
+					if err := j.DeliveredCopy("file1", "c1", "/copy.jpg", false); err != nil {
 						t.Fatal(err)
 					}
 				case "refusedBeforeAdmission", "ambiguous":

@@ -45,8 +45,12 @@ func (c *cmd) recordsRotate(ctx context.Context, rf recordsFlags, store records.
 	// Looked for before the lock, which would make the folder. A link that leads nowhere, as to a
 	// disk that is not mounted, is not a missing folder: the lock fails on it.
 	if _, err := os.Lstat(store.Dir); errors.Is(err, fs.ErrNotExist) {
-		maps.Copy(c.extra, rotateAnswer(store.Dir, from, to, records.Rotation{}))
-		return nil, nothingToRotate(store.Dir)
+		moved, err := c.resealJournal(ctx, from, to)
+		maps.Copy(c.extra, rotateAnswer(store.Dir, from, to, records.Rotation{}, moved))
+		if err != nil {
+			return nil, journalNotMoved("There are no records in "+store.Dir, err)
+		}
+		return nil, nothingToRotate(store.Dir, moved)
 	}
 	unlock, f := c.lockStore(ctx, store.HoldStore, "Waiting for the other lps runs that use these records.", "Another lps is still using these records.", "Nothing was changed.")
 	if f != nil {
@@ -55,11 +59,19 @@ func (c *cmd) recordsRotate(ctx context.Context, rf recordsFlags, store records.
 	defer unlock()
 
 	done, err := store.Rotate(ctx, from, to)
-	result := rotateAnswer(store.Dir, from, to, done)
-	sealed := fmt.Sprintf("Sealed again to key %s: %d photo record(s) and %d label(s). %d already were.", to.ID(), done.Photos, done.Labels, done.Already)
+	var moved int
+	var journalErr error
+	if err == nil {
+		moved, journalErr = c.resealJournal(ctx, from, to)
+	}
+	result := rotateAnswer(store.Dir, from, to, done, moved)
+	sealed := fmt.Sprintf("Sealed again to key %s: %d photo record(s) and %d label(s). %d already were.", to.ID(), done.Photos, done.Labels, done.Already) + copiesMoved(moved)
 	ended := rotateFailure(done, err)
+	if ended == nil && journalErr != nil {
+		ended = journalNotMoved("The records here are sealed to the new key", journalErr)
+	}
 	if ended == nil && done.Photos+done.Labels+done.Already == 0 {
-		ended = nothingToRotate(store.Dir)
+		ended = nothingToRotate(store.Dir, moved)
 	}
 	if ended != nil {
 		if !c.asJSON {
@@ -83,21 +95,50 @@ func (c *cmd) recordsRotate(ctx context.Context, rf recordsFlags, store records.
 	return result, nil
 }
 
-// nothingToRotate is a failure, because a wrong folder looks the same, and exit 0 would say that
-// its records are on the new key.
-func nothingToRotate(dir string) *failure {
-	return fail(exitRefused, "record_not_found", "There are no sealed records in "+dir+", so nothing was sealed again.").
-		hint("Check " + recordsDirEnv + ", and that the disk with your records is there.")
+// resealJournal moves the entries of unfinished copies along, so that they can be finished with
+// the new key.
+func (c *cmd) resealJournal(ctx context.Context, from, to *records.Key) (moved int, err error) {
+	j, err := c.journal()
+	if err != nil {
+		return 0, err
+	}
+	return j.Reseal(ctx, from, to)
 }
 
-func rotateAnswer(dir string, from, to *records.Key, done records.Rotation) map[string]any {
+func journalNotMoved(records string, err error) *failure {
+	return fail(exitUsage, "journal_unavailable", fmt.Sprintf("%s, and copies in the state folder may still be under the old key: %v.", records, err)).
+		hint("Fix the folder, then run the same command again. Until then lps copy cannot tell whether such a copy was billed.")
+}
+
+// nothingToRotate is a failure, because a wrong folder looks the same, and exit 0 would say that
+// its records are on the new key. moved counts the copies that the state folder had.
+func nothingToRotate(dir string, moved int) *failure {
+	hint := "Check " + recordsDirEnv + ", and that the disk with your records is there."
+	if moved > 0 {
+		hint += " If the records are in another folder, run the same command again with that one."
+	}
+	return fail(exitRefused, "record_not_found", "There are no sealed records in "+dir+", so none was sealed again."+copiesMoved(moved)).hint(hint)
+}
+
+// copiesMoved is a sentence to put after another, or "" when the state folder had no copies.
+func copiesMoved(n int) string {
+	switch n {
+	case 0:
+		return ""
+	case 1:
+		return " 1 copy in the state folder was moved to the new key."
+	}
+	return fmt.Sprintf(" %d copies in the state folder were moved to the new key.", n)
+}
+
+func rotateAnswer(dir string, from, to *records.Key, done records.Rotation, moved int) map[string]any {
 	skipped := []rotateSkip{}
 	for _, s := range done.Skipped {
 		skipped = append(skipped, rotateSkip{s.PhotoID, s.CopyID, s.KeyID, openFailure(s.Err).Code})
 	}
 	return map[string]any{"action": "rotate", "folder": dir, "fromKeyId": from.ID(), "toKeyId": to.ID(),
 		"photosSealed": done.Photos, "labelsSealed": done.Labels, "alreadySealed": done.Already,
-		"plainLeftOut": done.Plain, "skipped": skipped}
+		"plainLeftOut": done.Plain, "skipped": skipped, "copiesMoved": moved}
 }
 
 // rotateFailure is why a rotation did not do every record, or nil when it did.

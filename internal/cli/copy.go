@@ -151,17 +151,32 @@ func runCopy(ctx context.Context, c *cmd, args []string) (map[string]any, *failu
 			hint("Set " + stateEnv + " to a folder this user can write.")
 	}
 	name, _ := json.Marshal([]string{"/v1/copies", fileDigest, cf.label, cf.aiSource, cf.aiOversight, givenKey})
-	id := journal.ID(client.Origin, name)
+	photo, _ := json.Marshal([]string{"/v1/copies", fileDigest})
+	which := journal.Copy{Photo: journal.ID(client.Origin, photo), Open: journal.ID(client.Origin, name)}
+	if key != nil {
+		which.Key = key
+	}
+	id, unlockCopies, err := j.FindCopy(ctx, which, func(copyID string) bool { return isLabelled(store, ref.ids, copyID) }, cf.newCopy)
+	defer unlockCopies()
 	if !cf.newCopy && !j.MaybeSent(id) {
 		if f := hasLabel(store, key, ref.ids, cf.label); f != nil {
 			return nil, f
 		}
 	}
-	lease, err := j.Acquire(id, cf.newCopy)
+	var lease journal.Lease
+	if err == nil {
+		lease, err = j.AcquireCopy(id, which, cf.newCopy)
+	}
+	unlockCopies()
 	var nk *journal.NeedsNewKeyError
 	switch {
 	case errors.As(err, &nk):
+		if nk.KeyID != "" {
+			c.extra["recordsKeyId"] = nk.KeyID
+		}
 		return nil, copyNeedsNew(nk)
+	case err != nil && ctx.Err() != nil:
+		return nil, fail(exitTryLater, "photo_busy", "Another lps copy is still starting. Nothing was sent.").hint("Run the same command again when it has started.")
 	case err != nil:
 		return nil, fail(exitInternal, "journal_error", fmt.Sprintf("%v. Nothing was sent.", err))
 	}
@@ -232,7 +247,7 @@ func runCopy(ctx context.Context, c *cmd, args []string) (map[string]any, *failu
 			hint("Fix the problem, then " + again)
 	}
 	committed = true
-	if err := j.DeliveredCopy(id, final, starter); err != nil {
+	if err := j.DeliveredCopy(id, copyID, final, starter); err != nil {
 		c.note(fmt.Sprintf("The journal could not be updated: %v.", err))
 	}
 
@@ -247,7 +262,7 @@ func runCopy(ctx context.Context, c *cmd, args []string) (map[string]any, *failu
 	fmt.Fprintf(&msg, "%sWrote %s, copy %s of photo %s. Its trace record is in %s.\n", p.mark("✓", p.ok), api.Printable(final), copyID, photoID, api.Printable(filepath.Join(dir, photoID)))
 	switch kept {
 	case "plain":
-		c.say(&msg, result, "The record, the label, the photo's file name and the copy's path are kept unsealed, in files only you can read.")
+		c.say(&msg, result, "The record, the label, the photo's file name, the copy's path and the time are kept unsealed, in files only you can read.")
 	case "local":
 		why := "The record is sealed with the organization id \"local\": it traces on this computer. To save it with Lens Proof, run lps records save --org <your organization id>, which seals it for your organization as it saves it."
 		if !answer.hasRecord {
@@ -405,7 +420,25 @@ func hasLabel(store records.Store, key *records.Key, ids []string, label string)
 	return nil
 }
 
+// isLabelled says that the copy is kept under one of ids, with who it is for. hasLabel reads that.
+func isLabelled(store records.Store, ids []string, copyID string) bool {
+	for _, id := range ids {
+		entries, _ := store.Photo(id) // hasLabel fails on a folder that cannot be read
+		for _, e := range entries {
+			if e.CopyID == copyID && (e.Label != nil || e.PlainLabel != "") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func copyNeedsNew(nk *journal.NeedsNewKeyError) *failure {
+	if nk.KeyID != "" {
+		return &failure{exit: exitNeedsNewKey, Code: "needs_new_key",
+			Message: "Making this copy could be billed a second time: " + nk.Error() + ". Nothing was sent.",
+			Hint:    "Run it with that records key, and without --plain-record. If lps records rotate replaced that key, run the same rotate again first. If you know that this copy is another one, add --new-copy. That is billed."}
+	}
 	if nk.Delivered {
 		return &failure{exit: exitNeedsNewKey, Code: "copy_exists", PreviousKey: nk.Key,
 			Message: fmt.Sprintf("This copy was already made and written to %s. Nothing was sent.", nk.Output),

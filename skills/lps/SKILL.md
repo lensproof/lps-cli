@@ -88,7 +88,7 @@ Branch on `error.code`. Full guide: `lps help troubleshooting`.
   `lps login` in their terminal, then `lps status --json`.
 - `needs_terminal`: you ran `lps login`. Ask the person to run it instead.
 - Exit 6, any code: rerun the same command after `error.retryAfterSeconds` seconds if that field is present. Leave out `--new-key` and `--new-copy`: with one of them, the rerun is a new, billed request.
-- `needs_new_key`, `idempotency_key_used`, `idempotency_replay_limit`: exit 7. Ask the person before `--new-key`, or `--new-copy` for `lps copy`; it bills again.
+- `needs_new_key`, `idempotency_key_used`, `idempotency_replay_limit`: exit 7. Ask the person before `--new-key`, or `--new-copy` for `lps copy`; it bills again. With `recordsKeyId`, an earlier copy of that photo was made with another records key, so tell the person that key id first.
 - `idempotency_key_not_honored`: exit 7. A starter workspace ignores `--idempotency-key <key>`; ask the person before signing without it, because that spends a starter signature.
 - `copy_exists`: exit 7. This photo already has a copy for this label. Use that copy, or ask the person before `--new-copy`.
 - `output_write_failed`, `record_write_failed`: exit 1. The file may be billed, and it was not written. Fix the folder or the name, then rerun without `--new-key` or `--new-copy`. `lps trace --report` is not billed.

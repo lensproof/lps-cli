@@ -116,6 +116,18 @@ Signing this file again would be a new, billed signature. Add `--new-key` only i
 to sign it again and pay for it. For `lps copy` the flag is `--new-copy`.
 `idempotency_replay_limit` clears at 00:00 UTC.
 
+`lps copy` also says `needs_new_key` when it finds an entry for a copy of the same photo and cannot
+tell who that copy was for. This one may be the same copy, so nothing is sent.
+
+- The entry was made with another records key. The message and `recordsKeyId` give the key id. Run the
+  command with that key, and without `--plain-record`. If `lps records rotate` replaced that key, run
+  the same rotate again first, with the same `LPS_STATE_DIR`. It moves the entry to the new key.
+- Or the entry's file is damaged. The message names the file. Every new copy of that photo asks until
+  the file is removed, which happens 30 days after it was written. You can delete it yourself, once
+  you know from `lps usage` what was billed.
+
+If you know that this copy is another one, add `--new-copy`.
+
 A starter workspace bills every request, reruns included, so exit 7 there means "this uses
 another starter signature".
 
@@ -164,6 +176,10 @@ record, a rerun could not reuse the key and might be billed again. Set `LPS_STAT
 absolute path of a folder this user can write and no other user can (a shared folder such as
 `/tmp` is refused). For `lps sign` you can also pass `--idempotency-key` with a UUID you keep
 and reuse on reruns.
+
+From `lps records rotate` it means that entries of unfinished copies may still be under the old key.
+The records in the records folder, if there are any, are on the new key. Fix the state folder, then
+run the same rotate again.
 
 ### `output_dir_missing` (exit 2)
 

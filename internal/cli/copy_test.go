@@ -292,6 +292,11 @@ func TestCopyKeepsAPlainRecordOnlyWhenAsked(t *testing.T) {
 	if !strings.Contains(h.stdout.String(), "unsealed") || m["record"] != "plain" {
 		t.Fatalf("it did not say the record is unsealed: %s", h.stdout.String())
 	}
+	for _, kept := range []string{"record", "label", "file name", "path", "time"} {
+		if !strings.Contains(h.stdout.String(), kept) {
+			t.Errorf("it did not say that the %s is unsealed", kept)
+		}
+	}
 	h.noSecrets(first)
 	entries := h.entries()
 	if len(entries) != 1 || entries[0].Sealed || entries[0].PlainLabel != label {

@@ -83,6 +83,35 @@ func PhotoID(photoKey []byte, orgID string) string {
 // CopyID is made from the photo key and the copy's 32-byte name.
 func CopyID(photoKey, name []byte) string { return id(photoKey, name, copyIDLabel) }
 
+// textCipher seals the texts that lps keeps outside the records folder, with a key that is made
+// from the private key.
+func (k *Key) textCipher() cipher.AEAD {
+	block, err := aes.NewCipher(derive(k.dk.Bytes(), nil, "lens-proof-cli-text-v1", secretBytes))
+	if err != nil {
+		panic(err) // Only for a wrong key length.
+	}
+	aead, err := cipher.NewGCMWithRandomNonce(block)
+	if err != nil {
+		panic(err) // Only for another block size than that of AES.
+	}
+	return aead
+}
+
+// SealText seals text so that only this private key opens it.
+func (k *Key) SealText(text string) string {
+	return base64.StdEncoding.EncodeToString(k.textCipher().Seal(nil, nil, []byte(text), nil))
+}
+
+// OpenText opens what SealText sealed with this key.
+func (k *Key) OpenText(sealed string) (text string, ok bool) {
+	raw, err := base64.StdEncoding.DecodeString(sealed)
+	if err != nil {
+		return "", false
+	}
+	opened, err := k.textCipher().Open(nil, nil, raw, nil)
+	return string(opened), err == nil
+}
+
 func derive(secret, salt []byte, info string, length int) []byte {
 	out, err := hkdf.Key(sha512.New384, secret, salt, info, length)
 	if err != nil {

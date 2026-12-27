@@ -16,6 +16,7 @@
 package journal
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -56,18 +57,27 @@ type Lease struct {
 // NeedsNewKeyError says that sending this file again could be billed, so the caller has to
 // ask for a new key on purpose.
 type NeedsNewKeyError struct {
-	Key         string
-	Delivered   bool
-	Starter     bool
-	Corrupt     bool
+	Key       string
+	Delivered bool
+	Starter   bool
+	Corrupt   bool
+	// File is a damaged entry that may be this copy's.
+	File string
+	// KeyID is the records key that an entry of this photo was made with, when it is not the one
+	// in use, so that the entry may be this copy's.
+	KeyID       string
 	Output      string
 	FirstSentAt time.Time
 }
 
 func (e *NeedsNewKeyError) Error() string {
 	switch {
+	case e.File != "":
+		return "an entry for a copy of this photo is damaged, so lps cannot tell whether it is this copy: " + e.File
 	case e.Corrupt:
 		return "the journal entry for this file is unreadable"
+	case e.KeyID != "":
+		return "an earlier copy of this photo was made with another records key, key id " + e.KeyID + ", so lps cannot tell whether it is this one"
 	case e.Starter:
 		return "this file was signed by a starter workspace, which bills every request"
 	case e.Delivered:
@@ -89,7 +99,11 @@ type entry struct {
 	Output      string    `json:"output,omitempty"`
 	Starter     bool      `json:"starter,omitempty"`
 	// Once marks a delivery that no rerun repeats: a replayed copy is a different copy.
-	Once      bool      `json:"once,omitempty"`
+	Once bool `json:"once,omitempty"`
+	// Copy and KeyID say which marked copy this is for, as Copy.mark writes them.
+	Copy      string    `json:"copy,omitempty"`
+	KeyID     string    `json:"recordsKeyId,omitempty"`
+	CopyID    string    `json:"copyId,omitempty"` // of the copy that was delivered
 	TouchedAt time.Time `json:"touchedAt"`
 }
 
@@ -99,6 +113,10 @@ func (e *entry) settle() {
 		e.ExposedAt = e.PendingAt
 	}
 	e.PendingAt = time.Time{}
+}
+
+func (e entry) maybeSent() bool {
+	return e.DeliveredAt.IsZero() && (!e.ExposedAt.IsZero() || !e.PendingAt.IsZero())
 }
 
 // ID names a file's entry: the API origin and the file's bytes.
@@ -170,18 +188,22 @@ func (j *Journal) prune() {
 // Acquire returns the key to send for id and records the send as pending. newKey replaces any
 // entry with a freshly minted key.
 func (j *Journal) Acquire(id string, newKey bool) (Lease, error) {
+	return j.acquire(id, newKey, func(*entry) {})
+}
+
+func (j *Journal) acquire(id string, newKey bool, mark func(*entry)) (Lease, error) {
 	path, err := j.path(id)
 	if err != nil {
 		return Lease{}, err
 	}
 	now := j.now().UTC()
 	if newKey {
-		return j.mint(id, path, now, true)
+		return j.mint(id, path, now, true, mark)
 	}
 	e, err := read(path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return j.mint(id, path, now, false)
+		return j.mint(id, path, now, false, mark)
 	case errors.Is(err, errCorrupt):
 		return Lease{}, &NeedsNewKeyError{Corrupt: true}
 	case err != nil:
@@ -198,6 +220,7 @@ func (j *Journal) Acquire(id string, newKey bool) (Lease, error) {
 		return Lease{}, &NeedsNewKeyError{Key: e.Key, Delivered: !e.DeliveredAt.IsZero(), Output: e.Output, FirstSentAt: e.ExposedAt}
 	}
 	e.PendingAt, e.TouchedAt = now, now
+	mark(&e)
 	if err := write(path, e, true); err != nil {
 		return Lease{}, err
 	}
@@ -206,11 +229,12 @@ func (j *Journal) Acquire(id string, newKey bool) (Lease, error) {
 
 // mint writes a new entry. Without replace it creates the entry only if none exists, so two
 // runs that start together share the first one's key.
-func (j *Journal) mint(id, path string, now time.Time, replace bool) (Lease, error) {
+func (j *Journal) mint(id, path string, now time.Time, replace bool, mark func(*entry)) (Lease, error) {
 	e := entry{Key: NewKey(), PendingAt: now, TouchedAt: now}
+	mark(&e)
 	err := write(path, e, replace)
 	if !replace && errors.Is(err, fs.ErrExist) {
-		return j.Acquire(id, false)
+		return j.acquire(id, false, mark)
 	}
 	if err != nil {
 		return Lease{}, err
@@ -226,7 +250,7 @@ func (j *Journal) MaybeSent(id string) bool {
 		return false
 	}
 	e, err := read(path)
-	return err == nil && e.DeliveredAt.IsZero() && (!e.ExposedAt.IsZero() || !e.PendingAt.IsZero())
+	return err == nil && e.maybeSent()
 }
 
 // Outcome records how the pending send ended. maybeAdmitted is false only when the API
@@ -302,9 +326,11 @@ func (j *Journal) MarkApproved(id string) error {
 	return os.Rename(tmp.Name(), path)
 }
 
-func (j *Journal) DeliveredCopy(id, output string, starter bool) error {
+// DeliveredCopy records that the marked copy copyID was written to output.
+func (j *Journal) DeliveredCopy(id, copyID, output string, starter bool) error {
 	return j.update(id, func(e *entry) {
 		e.settle()
+		e.CopyID = copyID
 		e.DeliveredAt, e.Output, e.Starter, e.Once = j.now().UTC(), output, starter, true
 	})
 }
@@ -322,6 +348,15 @@ func (j *Journal) update(id string, change func(*entry)) error {
 		return err
 	}
 	e, err := read(path)
+	if err == nil && e.Copy != "" {
+		// Reseal writes the same file. How a send ended is kept even when the lock is not free.
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if unlock, err := j.lockCopies(ctx); err == nil {
+			defer unlock()
+		}
+		e, err = read(path)
+	}
 	if err != nil {
 		return err
 	}
