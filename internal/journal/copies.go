@@ -1,6 +1,7 @@
 package journal
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"io/fs"
@@ -25,28 +26,39 @@ type RecordsKey interface {
 type Copy struct {
 	Photo string     // the ID of the photo, which the file names of its copies start with
 	Open  string     // the ID of the copy itself, which was its file name before v0.5.0
-	Bare  string     // Open as it is without a photo key given, when one is given
+	Bare  string     // Open as it is without a photo key given. Empty when none is given
 	Key   RecordsKey // nil without a records key
+}
+
+// text is what an entry holds: Open, and Bare after a space when a photo key is given.
+func (c Copy) text() string {
+	if c.Bare == "" {
+		return c.Open
+	}
+	return c.Open + " " + c.Bare
 }
 
 func (c Copy) mark(e *entry) {
 	if c.Key == nil {
-		e.KeyID, e.Copy = "", c.Open
+		e.KeyID, e.Copy = "", c.text()
 	} else {
-		e.KeyID, e.Copy = c.Key.ID(), c.Key.SealText(c.Open)
+		e.KeyID, e.Copy = c.Key.ID(), c.Key.SealText(c.text())
 	}
 }
 
-// is says whether e is c's entry. known is false when e does not open with c's key.
-func (c Copy) is(e entry) (yes, known bool) {
-	if e.KeyID == "" {
-		return e.Copy == c.Open, true
+// read gives what e holds. known is false when it does not open with c's key.
+func (c Copy) read(e entry) (open, bare string, known bool) {
+	text := e.Copy
+	if e.KeyID != "" {
+		if c.Key == nil || e.KeyID != c.Key.ID() {
+			return "", "", false
+		}
+		if text, known = c.Key.OpenText(e.Copy); !known {
+			return "", "", false
+		}
 	}
-	if c.Key == nil || e.KeyID != c.Key.ID() {
-		return false, false
-	}
-	open, ok := c.Key.OpenText(e.Copy)
-	return open == c.Open, ok
+	open, bare, _ = strings.Cut(text, " ")
+	return open, bare, true
 }
 
 func (e entry) sent() bool { return e.maybeSent() || !e.DeliveredAt.IsZero() }
@@ -94,8 +106,8 @@ func (j *Journal) lockCopies(ctx context.Context) (unlock func(), err error) {
 // An entry that c's key does not open may be c's. Unless newCopy asks for a new copy anyway, it is
 // refused with a NeedsNewKeyError when it may be billed, and when it brought a file and recorded
 // does not say that a record of that copy is kept, which says who the copy was for. An entry of the
-// same copy without a photo key given is refused in the same way, because it is another copy to the
-// API and the same one to whoever asks for it.
+// same copy with another photo key given, or with none, is refused when it was sent: it is another
+// copy to the API, and the same one to whoever asks for it.
 func (j *Journal) FindCopy(ctx context.Context, c Copy, recorded func(copyID string) bool, newCopy bool) (id string, unlock func(), err error) {
 	unlock, err = j.lockCopies(ctx)
 	if err != nil {
@@ -108,9 +120,10 @@ func (j *Journal) FindCopy(ctx context.Context, c Copy, recorded func(copyID str
 	var best entry
 	var mine []string // the IDs of c's entries, the one that counts first
 	var unclear *NeedsNewKeyError
+	plain := cmp.Or(c.Bare, c.Open)
 	for _, f := range files {
 		name, isEntry := strings.CutSuffix(f.Name(), ".json")
-		if !isEntry || name != c.Open && name != c.Bare && !strings.HasPrefix(name, c.Photo+"-") {
+		if !isEntry || name != c.Open && name != plain && !strings.HasPrefix(name, c.Photo+"-") {
 			continue
 		}
 		path := filepath.Join(j.dir, f.Name())
@@ -118,17 +131,11 @@ func (j *Journal) FindCopy(ctx context.Context, c Copy, recorded func(copyID str
 		if errors.Is(err, fs.ErrNotExist) { // another run has just pruned it
 			continue
 		}
-		yes, known := c.is(e)
-		bare := false
-		if c.Bare != "" && !yes {
-			bare, _ = Copy{Open: c.Bare, Key: c.Key}.is(e)
+		open, bare, known := c.read(e)
+		if name == c.Open || name == plain { // left by an lps before v0.5.0
+			open, bare, known = name, "", true
 		}
-		switch name { // left by an lps before v0.5.0
-		case c.Open:
-			yes, known = true, true
-		case c.Bare:
-			bare = true
-		}
+		yes := known && open == c.Open
 		switch {
 		case errors.Is(err, errCorrupt) && name == c.Open && newCopy:
 			if err := os.Remove(path); err != nil {
@@ -142,8 +149,9 @@ func (j *Journal) FindCopy(ctx context.Context, c Copy, recorded func(copyID str
 			best, mine = e, slices.Insert(mine, 0, name)
 		case yes:
 			mine = append(mine, name)
-		case bare && e.sent():
-			unclear = &NeedsNewKeyError{Key: e.Key, Bare: true, Delivered: !e.DeliveredAt.IsZero(), Output: e.Output, FirstSentAt: e.ExposedAt}
+		case known && cmp.Or(bare, open) == plain && e.sent():
+			e.settle()
+			unclear = &NeedsNewKeyError{Key: e.Key, OtherPhotoKey: true, Given: bare != "", Reusable: j.now().Sub(e.ExposedAt) < ReuseWindow, Delivered: !e.DeliveredAt.IsZero(), Output: e.Output, FirstSentAt: e.ExposedAt}
 		case !known && c.Key != nil && e.KeyID == c.Key.ID():
 			unclear = &NeedsNewKeyError{Corrupt: true, File: path}
 		case !known && (e.maybeSent() || !e.DeliveredAt.IsZero() && !recorded(e.CopyID)):

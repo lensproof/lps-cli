@@ -134,8 +134,9 @@ import says so.
 After `lps records delete`, lps no longer knows which file the photo was, also when you import its
 records again. To copy that file again, add `--photo-key-from` with a record of it, such as
 `photo.json` in its folder under the records folder. Without it the copy gets a new photo key, and it
-can be billed again. When this computer already made a copy of the file for that person in the last 30
-days, `lps copy` stops and asks for `--new-copy`.
+can be billed again. For 30 days after the last use, `lps copy` still knows that it made a copy of the
+file for that person with the same `--ai-source` and `--ai-oversight`. It then stops and asks for
+`--new-copy`.
 
 Import records only from someone you trust. The sender decides who a copy is said to be for, and
 someone with your public records key can seal a label for a copy that has none. Imported records are

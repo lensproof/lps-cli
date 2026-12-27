@@ -66,10 +66,11 @@ type NeedsNewKeyError struct {
 	// KeyID is the records key that an entry of this photo was made with, when it is not the one
 	// in use, so that the entry may be this copy's.
 	KeyID string
-	// Bare says that the entry is of the same copy without a photo key given.
-	Bare        bool
-	Output      string
-	FirstSentAt time.Time
+	// OtherPhotoKey says that the entry is of the same copy, with another photo key given or with
+	// none. Given says that it had one, and Reusable that its key can still be sent for free.
+	OtherPhotoKey, Given, Reusable bool
+	Output                         string
+	FirstSentAt                    time.Time
 }
 
 func (e *NeedsNewKeyError) Error() string {
@@ -80,8 +81,8 @@ func (e *NeedsNewKeyError) Error() string {
 		return "the journal entry for this file is unreadable"
 	case e.KeyID != "":
 		return "an earlier copy of this photo was made with another records key, key id " + e.KeyID + ", so lps cannot tell whether it is this one"
-	case e.Bare:
-		return "the same copy was asked for before without --photo-key-from, and may have been billed"
+	case e.OtherPhotoKey:
+		return "the same copy was asked for before with another photo key, or with none, and may have been billed"
 	case e.Starter:
 		return "this file was signed by a starter workspace, which bills every request"
 	case e.Delivered:

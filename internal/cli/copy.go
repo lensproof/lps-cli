@@ -507,10 +507,14 @@ func copyNeedsNew(nk *journal.NeedsNewKeyError) *failure {
 			Message: fmt.Sprintf("This copy was already made and written to %s. Nothing was sent.", nk.Output),
 			Hint:    "Use the file already written. To make another copy, add --new-copy. That is billed."}
 	}
-	if nk.Bare {
+	if nk.OtherPhotoKey && nk.Reusable {
+		way := "without --photo-key-from"
+		if nk.Given {
+			way = "with the --photo-key-from that was given then"
+		}
 		return &failure{exit: exitNeedsNewKey, Code: "needs_new_key", PreviousKey: nk.Key,
 			Message: "Making this copy could be billed a second time: " + nk.Error() + ". Nothing was sent.",
-			Hint:    "Run the same command without --photo-key-from. It sends the same Idempotency-Key. To make another copy, add --new-copy. That is billed."}
+			Hint:    "Run the same command " + way + ". It sends the same Idempotency-Key. To make another copy, add --new-copy. That is billed."}
 	}
 	return &failure{exit: exitNeedsNewKey, Code: "needs_new_key", PreviousKey: nk.Key,
 		Message: "Making this copy again could be billed: " + nk.Error() + ".",

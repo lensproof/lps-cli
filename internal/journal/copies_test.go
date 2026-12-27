@@ -76,6 +76,8 @@ func TestWhichEntryACopyHas(t *testing.T) {
 	otherKey := dana.with(testKey("k2"))
 	otherPhoto := Copy{Photo: "photo2", Open: "open-dana2", Key: testKey("k2")}
 	danaFrom := Copy{Photo: "photo", Open: "open-dana-from", Bare: "open-dana", Key: testKey("k1")}
+	danaFrom2 := Copy{Photo: "photo", Open: "open-dana-from2", Bare: "open-dana", Key: testKey("k1")}
+	samFrom := Copy{Photo: "photo", Open: "open-sam-from", Bare: "open-sam", Key: testKey("k1")}
 	for what, c := range map[string]struct {
 		first    Copy
 		ended    string // how the first run ended: "" for a crash, or refused, delivered or corrupt
@@ -103,6 +105,13 @@ func TestWhichEntryACopyHas(t *testing.T) {
 		"never billed, then with a photo key given":     {first: dana, ended: "refused", second: danaFrom, want: "mint"},
 		"someone else's, then with a photo key given":   {first: sam, ended: "delivered", second: danaFrom, want: "mint"},
 		"a photo key given both times":                  {first: danaFrom, second: danaFrom, want: "reuse"},
+		"made with a photo key given, then without":     {first: danaFrom, ended: "delivered", second: dana, want: "ask"},
+		"made unsealed with a key, then without":        {first: danaFrom.with(nil), ended: "delivered", second: dana, want: "ask"},
+		"maybe billed with a key given, then without":   {first: danaFrom, second: dana, want: "ask"},
+		"never billed with a key given, then without":   {first: danaFrom, ended: "refused", second: dana, want: "mint"},
+		"someone else's with a key given, then without": {first: samFrom, ended: "delivered", second: dana, want: "mint"},
+		"made with one photo key, then another":         {first: danaFrom, ended: "delivered", second: danaFrom2, want: "ask"},
+		"unsealed with a key given, both times":         {first: danaFrom.with(nil), second: danaFrom, want: "reuse"},
 	} {
 		t.Run(what, func(t *testing.T) {
 			j, _, dir := open(t)
@@ -335,6 +344,26 @@ func TestResealMovesOnlyTheEntriesOfTheOldKey(t *testing.T) {
 	}
 	if again, err := j.Acquire("a-signed-file", false); err != nil || again.Key != signed.Key {
 		t.Errorf("a signed file's entry changed: %v", err)
+	}
+}
+
+func TestACopyWithAPhotoKeyGivenIsStillFoundAfterReseal(t *testing.T) {
+	danaFrom := dana
+	danaFrom.Open, danaFrom.Bare = "open-dana-from", dana.Open
+	j, _, _ := open(t)
+	_, first, err := acquireCopy(j, danaFrom, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if moved, err := j.Reseal(context.Background(), testKey("k1"), testKey("k2")); err != nil || moved != 1 {
+		t.Fatal(moved, err)
+	}
+	var nk *NeedsNewKeyError
+	if _, _, err := acquireCopy(j, dana.with(testKey("k2")), false, false); !errors.As(err, &nk) || nk.KeyID != "" || nk.Corrupt {
+		t.Fatalf("%v, %+v", err, nk)
+	}
+	if _, again, err := acquireCopy(j, danaFrom.with(testKey("k2")), false, false); err != nil || again.Key != first.Key {
+		t.Fatal(again, err)
 	}
 }
 
