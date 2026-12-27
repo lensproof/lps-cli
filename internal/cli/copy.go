@@ -22,6 +22,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/lensproof/lps-cli/internal/api"
+	"github.com/lensproof/lps-cli/internal/c2pa"
 	"github.com/lensproof/lps-cli/internal/formats"
 	"github.com/lensproof/lps-cli/internal/journal"
 	"github.com/lensproof/lps-cli/internal/records"
@@ -245,7 +246,9 @@ func runCopy(ctx context.Context, c *cmd, args []string) (map[string]any, *failu
 	pending.final = final
 	// Abs fails only without a working folder, where no relative path could be written either.
 	path, _ := filepath.Abs(final)
-	details := records.Details{PhotoName: filepath.Base(input), CopyPath: path, Made: now.UTC()}
+	// A copy whose credentials cannot be read is made all the same, and has no ID.
+	manifestID, _ := c2pa.ActiveManifest(answer.copied)
+	details := records.Details{PhotoName: filepath.Base(input), CopyPath: path, Made: now.UTC(), ManifestID: manifestID}
 	// The copy is billed by now, so keeping its record is not stopped half way.
 	photoID, copyID, kept, err := keepRecord(context.WithoutCancel(ctx), store, key, ref, fileDigest, cf.label, details, answer)
 	if err != nil {
@@ -268,6 +271,9 @@ func runCopy(ctx context.Context, c *cmd, args []string) (map[string]any, *failu
 		"input": input, "output": final, "bytes": len(answer.copied), "contentType": got.MIME,
 		"photoId": photoID, "copyId": copyID, "record": kept, "records": filepath.Join(dir, photoID),
 		"idempotencyKey": lease.Key, "idempotencyKeyReused": lease.Reused, "requestId": res.RequestID(), "attempts": res.Attempts,
+	}
+	if manifestID != "" {
+		result["manifestId"] = manifestID
 	}
 	addLimits(result, res.Header)
 	var msg strings.Builder

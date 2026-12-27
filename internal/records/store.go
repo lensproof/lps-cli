@@ -36,6 +36,8 @@ type Details struct {
 	PhotoName string    `json:"photoName"` // the photo's file name, without its folder
 	CopyPath  string    `json:"copyPath"`  // where the copy was to be written, absolute
 	Made      time.Time `json:"madeAt"`    // UTC
+	// ManifestID is the label of the signed copy's active C2PA manifest, when it can be read.
+	ManifestID string `json:"manifestId,omitempty"`
 }
 
 // Label is who a copy is for, sealed to the records key. It is never part of a Record.

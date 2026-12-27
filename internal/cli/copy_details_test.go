@@ -35,8 +35,14 @@ var detailFields = []string{"photoName", "madeAt", "copyPath", "copyPathFound"}
 // copy's record and the answer.
 func (h *traceHarness) lpsCopy(s shot, args ...string) (records.Trace, map[string]any) {
 	h.t.Helper()
+	return h.lpsCopyAs(signedJPEG, s, args...)
+}
+
+// lpsCopyAs is lpsCopy with these bytes as the signed copy.
+func (h *traceHarness) lpsCopyAs(signed []byte, s shot, args ...string) (records.Trace, map[string]any) {
+	h.t.Helper()
 	trace := h.trace(s, "local")
-	h.tr.copied = copyReply(h.t, trace, nil, signedJPEG)
+	h.tr.copied = copyReply(h.t, trace, nil, signed)
 	code := h.run(append([]string{"copy", "--json"}, args...)...)
 	m := h.json()
 	if code != exitOK {
