@@ -813,6 +813,16 @@ func TestCopyRefusesAKeyThatARotationReplaced(t *testing.T) {
 	}
 	h.expect(exitOK, "", other, "--for", "Sam", "--key-file", nextFile)
 
+	// Moved on once more, the first key's refusal names the key in use now.
+	lastFile := filepath.Join(h.dir, "last-key.pem")
+	last := newKeyFile(t, lastFile)
+	rotate(nextFile, lastFile)
+	refusesReplaced(t, h, other, oldFile)
+	if message, _ := failureOf(h.json()); !strings.Contains(message, last.ID()) || strings.Contains(message, next.ID()) {
+		t.Errorf("the message does not name the key in use now: %q", message)
+	}
+	rotate(lastFile, nextFile)
+
 	// Turned back, the first key is the one in use again.
 	rotate(nextFile, oldFile)
 	refusesReplaced(t, h, h.file("cow.jpg", append(append([]byte(nil), jpeg...), 'c')), nextFile)

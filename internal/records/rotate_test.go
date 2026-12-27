@@ -226,9 +226,21 @@ func TestRotateNotesTheKeyItReplaced(t *testing.T) {
 	replaced("")
 	rotate(t, s, from, to)
 	replaced(to.ID())
-	// A note that cannot be read is not taken for none.
-	must(t, os.Remove(filepath.Join(s.Dir, "replaced", from.ID())))
-	must(t, os.Mkdir(filepath.Join(s.Dir, "replaced", from.ID()), 0o700))
+	// The key in use now is the one to name, not the one that came next.
+	last := newKey(t)
+	rotate(t, s, to, last)
+	replaced(last.ID())
+
+	// A note that cannot be read or followed is not taken for none, and a circle has an end.
+	note := filepath.Join(s.Dir, "replaced", from.ID())
+	for what, data := range map[string]string{"empty": "", "damaged": "../" + to.ID(), "a circle": from.ID()} {
+		must(t, os.WriteFile(note, []byte(data), 0o600))
+		if by, err := s.ReplacedBy(from.ID()); err == nil {
+			t.Errorf("%s: replaced by %q and no error", what, by)
+		}
+	}
+	must(t, os.Remove(note))
+	must(t, os.Mkdir(note, 0o700))
 	if by, err := s.ReplacedBy(from.ID()); err == nil {
 		t.Errorf("a folder in place of the note: %q and no error", by)
 	}
