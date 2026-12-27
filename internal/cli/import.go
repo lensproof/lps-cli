@@ -625,6 +625,13 @@ func (im *importer) keepPhoto(ctx context.Context, rec records.Record) (kept boo
 	if _, ok := usablePicture(picture); !ok {
 		return false, fail(exitRefused, "record_unreadable", "Its picture is not a JPEG that lps trace can send, so it was not imported.")
 	}
+	index, err := im.key.OpenIndex(rec)
+	if err != nil {
+		return false, openFailure(err)
+	}
+	if !index.Usable() {
+		return false, fail(exitRefused, "record_unreadable", "Its fingerprint is not as the API writes it, so it was not imported.")
+	}
 	there, err := im.store.SealedOf(rec.PhotoID, "")
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -634,10 +641,6 @@ func (im *importer) keepPhoto(ctx context.Context, rec records.Record) (kept boo
 		return true, nil
 	case err != nil:
 		return false, unreadable(err)
-	}
-	index, err := im.key.OpenIndex(rec)
-	if err != nil {
-		return false, openFailure(err)
 	}
 	own := photoPrint{model: index.FingerprintModel, picture: picture}
 	_ = json.Unmarshal(index.Fingerprint, &own.numbers)

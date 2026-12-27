@@ -721,30 +721,34 @@ func TestImportLeavesWhatIsHereAsItIs(t *testing.T) {
 // the picture, with no photo key, sealed to key as the API seals it.
 func unmarkedPhoto(t *testing.T, key *records.Key, org, photoID string, picture []byte) records.Record {
 	t.Helper()
+	r := records.Record{Version: 1, OrgID: org, PhotoID: photoID, KeyID: key.ID(), Suite: records.Suite}
+	r.Index = sealPart(t, key, r, "index", []byte(`{"fingerprintModel":"sscd-1","fingerprint":[1,0,0]}`))
+	r.Photo = sealPart(t, key, r, "photo", append([]byte{0}, picture...))
+	if photoKey, got, err := key.OpenPhoto(r); err != nil || photoKey != nil || !bytes.Equal(got, picture) {
+		t.Fatal("the forged photo does not open as one with no key, so it proves nothing:", err)
+	}
+	return r
+}
+
+// sealPart seals plain as the part of r that kind names, with the public key, which anyone who
+// has it can do.
+func sealPart(t *testing.T, key *records.Key, r records.Record, kind string, plain []byte) string {
+	t.Helper()
 	block, _ := pem.Decode(key.PublicPEM())
 	// The encapsulation key is the last 1,568 bytes of the public key's DER form.
 	public, err := hpke.MLKEM1024().NewPublicKey(block.Bytes[len(block.Bytes)-1568:])
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := records.Record{Version: 1, OrgID: org, PhotoID: photoID, KeyID: key.ID(), Suite: records.Suite}
-	seal := func(kind string, plain []byte) string {
-		enc, sender, err := hpke.NewSender(public, hpke.HKDFSHA384(), hpke.AES256GCM(), []byte("lens-proof-record-v1"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		sealed, err := sender.Seal([]byte(strings.Join([]string{"lens-proof-record-v1", org, r.KeyID, photoID, kind}, "|")), plain)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return base64.StdEncoding.EncodeToString(append(enc, sealed...))
+	enc, sender, err := hpke.NewSender(public, hpke.HKDFSHA384(), hpke.AES256GCM(), []byte("lens-proof-record-v1"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	r.Index = seal("index", []byte(`{"fingerprintModel":"sscd-1","fingerprint":[1,0,0]}`))
-	r.Photo = seal("photo", append([]byte{0}, picture...))
-	if photoKey, got, err := key.OpenPhoto(r); err != nil || photoKey != nil || !bytes.Equal(got, picture) {
-		t.Fatal("the forged photo does not open as one with no key, so it proves nothing:", err)
+	sealed, err := sender.Seal([]byte(strings.Join([]string{"lens-proof-record-v1", r.OrgID, r.KeyID, r.PhotoID, kind}, "|")), plain)
+	if err != nil {
+		t.Fatal(err)
 	}
-	return r
+	return base64.StdEncoding.EncodeToString(append(enc, sealed...))
 }
 
 // flipped is sealed, in base64, with one bit changed near its end.
@@ -1508,6 +1512,35 @@ func TestImportQuotesOnlyTheStartOfWhatAFileSays(t *testing.T) {
 			t.Errorf("%d lines of a copy with no label", strings.Count(said, "No label:"))
 		}
 	})
+}
+
+// A fingerprint that lps trace cannot read makes every later trace fail.
+func TestImportSkipsAPhotoOfAnExportWithNoUsableFingerprint(t *testing.T) {
+	for what, index := range map[string]string{
+		"text":                  `{"fingerprintModel":"sscd-1","fingerprint":"no"}`,
+		"an empty list":         `{"fingerprintModel":"sscd-1","fingerprint":[]}`,
+		"a null in the list":    `{"fingerprintModel":"sscd-1","fingerprint":[1,null]}`,
+		"a number too large":    `{"fingerprintModel":"sscd-1","fingerprint":[1e999]}`,
+		"no model":              `{"fingerprint":[1,0]}`,
+		"no fingerprint at all": `{"fingerprintModel":"sscd-1"}`,
+	} {
+		t.Run(what, func(t *testing.T) {
+			h := newTraceHarness(t)
+			good := newShot(1, toward(0.9))
+			export, kept := h.exportOf(h.key, good, newShot(2, toward(0.95)))
+			i := slices.IndexFunc(export.Records, func(r records.Record) bool { return r.Photo != "" && r.PhotoID == kept[1].PhotoID })
+			export.Records[i].Index = sealPart(t, h.key, export.Records[i], "index", []byte(index))
+			m := h.imports(exitRefused, "record_unreadable", h.recordFile("export.json", export))
+			if message, _ := failureOf(m); !strings.Contains(message, "fingerprint") {
+				t.Errorf("message = %q", message)
+			}
+			if tally(t, m) != [4]int{1, 0, 1, 2} || len(h.entries()) != 1 {
+				t.Errorf("%v", m)
+			}
+			h.tr.shows, h.tr.matched = good.picture, "none of these"
+			h.expect(exitNoMatch, "", h.suspect)
+		})
+	}
 }
 
 func TestImportReadsAnExportLargerThanOneRecord(t *testing.T) {

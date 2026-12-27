@@ -75,6 +75,13 @@ type Index struct {
 	Fingerprint      json.RawMessage `json:"fingerprint"`
 }
 
+// Usable says whether lps trace can compare the fingerprint: a list of numbers of a named model.
+func (i Index) Usable() bool {
+	// Pointers, because a null would otherwise read as 0 and be sealed as null.
+	var numbers []*float64
+	return i.FingerprintModel != "" && json.Unmarshal(i.Fingerprint, &numbers) == nil && len(numbers) > 0 && !slices.Contains(numbers, nil)
+}
+
 // PhotoID is the same for one photo key in one organization, and says nothing about either.
 func PhotoID(photoKey []byte, orgID string) string {
 	return id(photoKey, []byte(orgID), photoIDLabel)
@@ -201,12 +208,11 @@ func (t Trace) parts() (p parts, err error) {
 	if t.FingerprintModel == "" {
 		return bad("fingerprintModel")
 	}
-	// Pointers, because a null would otherwise read as 0 and be sealed as null.
-	var numbers []*float64
-	if json.Unmarshal(t.Fingerprint, &numbers) != nil || len(numbers) == 0 || slices.Contains(numbers, nil) {
+	index := Index{t.FingerprintModel, t.Fingerprint}
+	if !index.Usable() {
 		return bad("fingerprint")
 	}
-	if p.index, err = json.Marshal(Index{t.FingerprintModel, t.Fingerprint}); err != nil {
+	if p.index, err = json.Marshal(index); err != nil {
 		return bad("fingerprint")
 	}
 	return p, nil
