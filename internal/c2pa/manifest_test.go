@@ -67,11 +67,14 @@ func app11(instance uint16, b []byte, size int) (segments [][]byte) {
 	}
 	for z, rest := uint32(1), b[head:]; len(rest) > 0; z++ {
 		n := min(size, len(rest))
-		segments = append(segments, segment(0xeb, []byte("JP"), binary.BigEndian.AppendUint16(nil, instance),
-			binary.BigEndian.AppendUint32(nil, z), b[:head], rest[:n]))
+		segments = append(segments, packet(instance, z, b[:head], rest[:n]))
 		rest = rest[n:]
 	}
 	return segments
+}
+
+func packet(instance uint16, z uint32, head, part []byte) []byte {
+	return segment(0xeb, []byte("JP"), binary.BigEndian.AppendUint16(nil, instance), binary.BigEndian.AppendUint32(nil, z), head, part)
 }
 
 func jpegOf(segments ...[]byte) []byte {
@@ -152,37 +155,43 @@ func TestGivesNoneRatherThanGuess(t *testing.T) {
 	binary.BigEndian.PutUint16(past[bytes.Index(past, []byte("JP"))-2:], 0xfff0)
 	short := signed(good, 60000)
 	binary.BigEndian.PutUint16(short[bytes.Index(short, []byte("JP"))-2:], 1)
+	// One segment for each of the two manifests, which are of one size, so that the first one's in
+	// place of the second's leaves every length right.
+	first := last - len(manifest(parent))
+	description, one := packet(1, 1, good[:8], good[8:first]), packet(1, 2, good[:8], good[first:last])
 	longChunk := pngOf(good)
 	binary.BigEndian.PutUint32(longChunk[bytes.Index(longChunk, []byte("caBX"))-4:], 0xfffffff0)
 
 	for what, data := range map[string][]byte{
-		"nothing":                         nil,
-		"not a picture":                   good,
-		"a JPEG of no more than a start":  {0xff, 0xd8},
-		"a JPEG with no store":            jpegOf(),
-		"a PNG with no store":             pngOf(),
-		"two stores in a JPEG":            jpegOf(append(app11(1, good, 60000), app11(2, good, 60000)...)...),
-		"two stores in a PNG":             pngOf(good, good),
-		"a box that is not a C2PA store":  signed(superbox("json", "c2pa", manifest(active)), 60000),
-		"a store with no manifest":        signed(storeOf(), 60000),
-		"a last manifest with no label":   signed(storeOf(manifest(parent), box("jumb", jumd("c2ma", 0, ""))), 60000),
-		"a last box with no description":  signed(storeOf(manifest(parent), box("jumb", box("cbor", []byte("x")))), 60000),
-		"a label with no end":             signed(storeOf(manifest(parent), box("jumb", jumd("c2ma", 3, active))), 60000),
-		"a missing segment":               jpegOf(slices.Delete(slices.Clone(pieces), 2, 3)...),
-		"no first segment":                jpegOf(pieces[1:]...),
-		"a segment twice":                 jpegOf(append(slices.Clone(pieces), pieces[1])...),
-		"a segment of another box":        jpegOf(append([][]byte{pieces[0], otherHead}, pieces[2:]...)...),
-		"a store longer than it says":     signed(with(0, uint32(len(good)-1)), 60000),
-		"a store shorter than it says":    signed(with(0, uint32(len(good)+1)), 60000),
-		"a store of length 0":             signed(with(0, 0), 60000),
-		"a store shorter than its header": pngOf(with(0, 7)),
-		"a manifest past the store's end": signed(with(last, 0xffffffff), 60000),
-		"a manifest of length 0":          signed(with(last, 0), 60000),
-		"a length of 2^62":                signed(huge, 60000),
-		"a long length that is cut off":   pngOf([]byte{0, 0, 0, 1, 'j', 'u', 'm', 'b'}),
-		"a segment past the end":          past,
-		"a segment with no length":        short,
-		"a chunk past the end":            longChunk,
+		"nothing":                             nil,
+		"not a picture":                       good,
+		"a JPEG of no more than a start":      {0xff, 0xd8},
+		"a JPEG with no store":                jpegOf(),
+		"a PNG with no store":                 pngOf(),
+		"two stores in a JPEG":                jpegOf(append(app11(1, good, 60000), app11(2, good, 60000)...)...),
+		"two stores in a PNG":                 pngOf(good, good),
+		"a box that is not a C2PA store":      signed(superbox("json", "c2pa", manifest(active)), 60000),
+		"a store with no manifest":            signed(storeOf(), 60000),
+		"a last manifest with no label":       signed(storeOf(manifest(parent), box("jumb", jumd("c2ma", 0, ""))), 60000),
+		"a last box with no description":      signed(storeOf(manifest(parent), box("jumb", box("cbor", []byte("x")))), 60000),
+		"a label with no end":                 signed(storeOf(manifest(parent), box("jumb", jumd("c2ma", 3, active))), 60000),
+		"a missing segment":                   jpegOf(slices.Delete(slices.Clone(pieces), 2, 3)...),
+		"no first segment":                    jpegOf(pieces[1:]...),
+		"a segment twice":                     jpegOf(append(slices.Clone(pieces), pieces[1])...),
+		"a segment twice for another":         jpegOf(description, one, one),
+		"a segment of another box":            jpegOf(append([][]byte{pieces[0], otherHead}, pieces[2:]...)...),
+		"a store longer than it says":         signed(with(0, uint32(len(good)-1)), 60000),
+		"a store shorter than it says":        signed(with(0, uint32(len(good)+1)), 60000),
+		"a length that ends a manifest early": signed(with(0, uint32(last)), 60000),
+		"a store of length 0":                 signed(with(0, 0), 60000),
+		"a store shorter than its header":     pngOf(with(0, 7)),
+		"a manifest past the store's end":     signed(with(last, 0xffffffff), 60000),
+		"a manifest of length 0":              signed(with(last, 0), 60000),
+		"a length of 2^62":                    signed(huge, 60000),
+		"a long length that is cut off":       pngOf([]byte{0, 0, 0, 1, 'j', 'u', 'm', 'b'}),
+		"a segment past the end":              past,
+		"a segment with no length":            short,
+		"a chunk past the end":                longChunk,
 	} {
 		if got, ok := ActiveManifest(data); got != "" || ok {
 			t.Errorf("%s: %q, %v", what, got, ok)
