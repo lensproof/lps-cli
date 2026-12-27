@@ -1,6 +1,7 @@
 package records
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -461,6 +462,35 @@ func (s Store) PlainPhotoOf(photoID string) (p PlainPhoto, err error) {
 	}
 	err = read(filepath.Join(s.Dir, photoID, photoFile+".plain.json"), &p, func() bool { return p.PhotoID == photoID })
 	return p, err
+}
+
+// SealedOf is the kept sealed record of a copy, or with no copyID the photo's part. There is an
+// fs.ErrNotExist when it is not there.
+func (s Store) SealedOf(photoID, copyID string) (r Record, err error) {
+	copies := []string{}
+	if copyID != "" {
+		copies = append(copies, copyID)
+	}
+	if err = ids(photoID, copies...); err != nil {
+		return r, err
+	}
+	if err = s.private(photoID); err != nil {
+		return r, err
+	}
+	err = read(filepath.Join(s.Dir, photoID, cmp.Or(copyID, photoFile)+".json"), &r, func() bool { return r.PhotoID == photoID && r.CopyID == copyID })
+	return r, err
+}
+
+// LabelOf is the kept sealed label of a copy. There is an fs.ErrNotExist when it has none.
+func (s Store) LabelOf(photoID, copyID string) (l Label, err error) {
+	if err = ids(photoID, copyID); err != nil {
+		return l, err
+	}
+	if err = s.private(photoID); err != nil {
+		return l, err
+	}
+	err = read(filepath.Join(s.Dir, photoID, copyID+".label"), &l, func() bool { return l.PhotoID == photoID && l.CopyID == copyID })
+	return l, err
 }
 
 // read decodes a file of the store into v, then checks that it is where it says it belongs.

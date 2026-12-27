@@ -221,6 +221,24 @@ func labelFile(photoID, copyID string) parser {
 	}
 }
 
+// CheckPhoto says why r is not a photo's part that lps keeps and k opens, or gives nil.
+func (k *Key) CheckPhoto(r Record) error { return k.checkFile(photoPart(r.PhotoID), r) }
+
+// CheckLabel says the same of a label, with its details.
+func (k *Key) CheckLabel(l Label) error { return k.checkFile(labelFile(l.PhotoID, l.CopyID), l) }
+
+func (k *Key) checkFile(parse parser, v any) error {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	f, err := parse(data)
+	if err == nil {
+		_, err = f.open(k)
+	}
+	return err
+}
+
 // openSealed reads one sealed file and opens it with whichever of the two keys it names. The
 // key id is set as soon as the file could be read, also when it then does not open.
 func openSealed(path string, parse parser, from, to *Key) (f sealedFile, content [][]byte, err error) {
