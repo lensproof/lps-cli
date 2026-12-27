@@ -78,6 +78,15 @@ use.
 | lead | 11 | Unconfirmed. Only the public mark was read, and anyone can forge that. It is not evidence against anyone. |
 | none | 12 | No mark was found. The picture can still be one of your copies, because a mark can be lost. |
 
+A none also says why. With `--json`, `reason` is one of these:
+
+- `no_mark`: the picture looks like one of your photos, but no copy's mark could be read. `lps` names
+  that photo. It is not a match. A larger or less cropped version of the picture may still have the
+  mark.
+- `no_lookalike`: none of the photos compared looks like the picture.
+- `not_compared`: none of the records could be compared with the picture. Each one that `lps` could
+  open was made with another fingerprint model.
+
 What each command sends, and what is billed:
 
 | Command | Sends | Billed |

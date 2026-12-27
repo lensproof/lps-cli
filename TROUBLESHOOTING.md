@@ -253,7 +253,15 @@ evidence against anyone.
 ### Exit 12: no mark was found
 
 The picture can still be one of your copies. A mark can be lost when a picture is cropped, edited, or
-made small. Before you stop looking:
+made small. lps says why it read no mark. With `--json`, `reason` is one of these:
+
+- `no_mark`: the picture looks like one of your photos, but no copy's mark could be read. lps names
+  that photo by its `photoId`, and by its file name when lps copy kept it. It is not a match.
+- `no_lookalike`: none of the photos compared looks like the picture.
+- `not_compared`: none of the records could be compared with the picture. Each one that lps could
+  open was made with another fingerprint model.
+
+Before you stop looking:
 
 - Find a larger or less edited version of the picture.
 - Look at what was compared. lps says how many copies it checked, how many records it could not open

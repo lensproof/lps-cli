@@ -112,7 +112,9 @@ the next of the five. Labels, file names, paths and your records key are never s
   matched    A copy's mark was found. It says which copy, not who shared it, and it is not proof.
   lead       Unconfirmed. Only the public mark was read, which anyone can forge. It is not
              evidence against anyone.
-  none       No mark was found. The picture can still be one of your copies.
+  none       No mark was found. The picture can still be one of your copies. The answer says
+             why. The picture looks like one of your photos and no mark could be read, or none
+             of the photos compared looks like it, or no record could be compared with it.
 
 The answer shows who the copy is for when this computer has its label, and the copy's name
 when it does not. The name is part of the trace record, so keep it private.
@@ -132,8 +134,12 @@ Flags:
                         "photoId", "copyId" and "label" say which copy. Its name is in "name"
                         for a match and "unconfirmedName" for a lead. "photoName",
                         "madeAt", "copyPath" and "copyPathFound" are there when lps copy
-                        kept them. "copiesChecked", "recordsNotOpened" and
-                        "recordsSkippedForModel" say how much was compared.
+                        kept them. A none has "reason": no_mark, no_lookalike or
+                        not_compared. With no_mark, "photoId" says which photo looks like
+                        the picture, and "photoName" is there when lps copy kept it. That
+                        photo is not a match, so read "verdict". "copiesChecked",
+                        "recordsNotOpened" and "recordsSkippedForModel" say how much was
+                        compared.
   --timeout <duration>  Most time to spend, retries included. Default 5m.
 
 Exit codes: 0 matched, 11 lead, 12 none. The others are in lps help.

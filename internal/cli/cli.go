@@ -115,7 +115,7 @@ var exitTable = []struct {
 	{exitNoCredentials, "No Content Credentials in the file", "Report it."},
 	{exitValidationFailures, "Failure codes present (`--fail-on-failure`)", "Report the codes."},
 	{exitLead, "`lps trace` found a lead only", "Say that it is unconfirmed and not evidence against anyone."},
-	{exitNoMatch, "`lps trace` found no mark", "Say that the picture can still be one of the copies."},
+	{exitNoMatch, "`lps trace` found no mark", "Say that the picture can still be one of the copies. A `photoId` with it is not a match."},
 }
 
 func exitCodesText() string {

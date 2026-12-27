@@ -24,6 +24,9 @@ the exit code and `error.code`, never on `error.message`.
   copy names. It reports `verdict`, `photoId`, `copyId` and `label`, and `photoName`, `madeAt`,
   `copyPath` and `copyPathFound` when `lps copy` kept them. A copy made by an earlier version of
   `lps` has none of these four. `--remote` also compares the records saved with Lens Proof.
+  A `none` has `reason`: `no_mark`, `no_lookalike` or `not_compared`. With `no_mark` it has the
+  `photoId` of a photo that looks like the picture, and `photoName` when kept. That photo is not a
+  match. Read `verdict` or the exit code.
 - `lps records list --json` lists the copies made on this computer. Offline, unless you add
   `--remote`, which lists the saved photos.
 - `lps records save --json` saves the sealed records with Lens Proof. Not billed. `photos` lists
@@ -45,7 +48,7 @@ the exit code and `error.code`, never on `error.message`.
 | 9 | No Content Credentials in the file | Report it. |
 | 10 | Failure codes present (`--fail-on-failure`) | Report the codes. |
 | 11 | `lps trace` found a lead only | Say that it is unconfirmed and not evidence against anyone. |
-| 12 | `lps trace` found no mark | Say that the picture can still be one of the copies. |
+| 12 | `lps trace` found no mark | Say that the picture can still be one of the copies. A `photoId` with it is not a match. |
 <!-- exit-codes:end -->
 
 A lead and a "none" are answers, so their JSON has `"ok": true`. Read `verdict` or the exit code.
