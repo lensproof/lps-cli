@@ -26,10 +26,14 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hkdf"
+	"crypto/hpke"
 	"crypto/sha512"
 	"encoding/base64"
 	hexenc "encoding/hex"
 	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -656,6 +660,28 @@ func TestImportLeavesWhatIsHereAsItIs(t *testing.T) {
 		}
 	})
 
+	t.Run("a plain record of another photo key under the id of a sealed photo", func(t *testing.T) {
+		h, a, _, _ := setup(t)
+		_, kept := h.sealed(a, "org_01TEST", "Kim Poe")
+		other := h.trace(newShot(2, toward(0.2)), "org_01TEST")
+		other.PhotoID = kept.PhotoID
+		file := h.recordFile(consoleFile, other)
+		before := recordsFiles(t, h.store)
+		// It needs no records key to see that the photo here is of another key.
+		for range 2 {
+			m := h.imports(exitRefused, "record_write_failed", "--plain-record", file)
+			if tally(t, m) != [4]int{0, 0, 0, 1} || !maps.Equal(recordsFiles(t, h.store), before) {
+				t.Errorf("%v, files %v", m, slices.Sorted(maps.Keys(recordsFiles(t, h.store))))
+			}
+			delete(h.vars, "LPS_RECORDS_KEY")
+		}
+		// A plain record of the photo's own key is kept beside it.
+		m := h.imports(exitOK, "", "--plain-record", h.recordFile(consoleFile, h.trace(a, "org_01TEST")))
+		if tally(t, m) != [4]int{1, 0, 1, 0} {
+			t.Errorf("%v", m)
+		}
+	})
+
 	t.Run("a new copy of a photo kept under an organization joins it", func(t *testing.T) {
 		h, a, _, _ := setup(t)
 		r := h.keepSealed(h.key, h.trace(a, "org_01TEST"), "org_01TEST", "Kim Poe")
@@ -680,6 +706,36 @@ func TestImportLeavesWhatIsHereAsItIs(t *testing.T) {
 			t.Errorf("the photo is kept under %d ids", len(dirs))
 		}
 	})
+}
+
+// unmarkedPhoto is a photo's part of an organization that makes no marked copies: a byte 0 and
+// the picture, with no photo key, sealed to key as the API seals it.
+func unmarkedPhoto(t *testing.T, key *records.Key, org, photoID string, picture []byte) records.Record {
+	t.Helper()
+	block, _ := pem.Decode(key.PublicPEM())
+	// The encapsulation key is the last 1,568 bytes of the public key's DER form.
+	public, err := hpke.MLKEM1024().NewPublicKey(block.Bytes[len(block.Bytes)-1568:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := records.Record{Version: 1, OrgID: org, PhotoID: photoID, KeyID: key.ID(), Suite: records.Suite}
+	seal := func(kind string, plain []byte) string {
+		enc, sender, err := hpke.NewSender(public, hpke.HKDFSHA384(), hpke.AES256GCM(), []byte("lens-proof-record-v1"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		sealed, err := sender.Seal([]byte(strings.Join([]string{"lens-proof-record-v1", org, r.KeyID, photoID, kind}, "|")), plain)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return base64.StdEncoding.EncodeToString(append(enc, sealed...))
+	}
+	r.Index = seal("index", []byte(`{"fingerprintModel":"sscd-1","fingerprint":[1,0,0]}`))
+	r.Photo = seal("photo", append([]byte{0}, picture...))
+	if photoKey, got, err := key.OpenPhoto(r); err != nil || photoKey != nil || !bytes.Equal(got, picture) {
+		t.Fatal("the forged photo does not open as one with no key, so it proves nothing:", err)
+	}
+	return r
 }
 
 // flipped is sealed, in base64, with one bit changed near its end.
@@ -874,6 +930,32 @@ func TestImportSkipsWhatAnExportHoldsThatItCannotUse(t *testing.T) {
 			}
 		})
 	}
+
+	// A photo of an organization that makes no marked copies has no photo key, so nothing ties it
+	// to its id, and it can be put under any.
+	t.Run("a photo with no photo key", func(t *testing.T) {
+		h := newTraceHarness(t)
+		export, kept := h.exportOf(h.key, a, b)
+		i := slices.IndexFunc(export.Records, func(x records.Record) bool { return x.PhotoID == kept[1].PhotoID && x.Photo != "" })
+		genuine := export.Records[i]
+		export.Records[i] = unmarkedPhoto(t, h.key, genuine.OrgID, genuine.PhotoID, jpeg)
+		m := h.imports(exitRefused, "record_unreadable", h.recordFile("forged.json", export))
+		if message, _ := failureOf(m); !strings.Contains(message, "no marked copies to trace") || !strings.Contains(message, genuine.PhotoID) {
+			t.Errorf("message = %q", message)
+		}
+		if here := h.labelsHere(); here[kept[0].CopyID] != "Reader A" || len(here) != 1 {
+			t.Errorf("copies here = %v", here)
+		}
+		if _, err := h.store.SealedOf(genuine.PhotoID, ""); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("the photo was kept: %v", err)
+		}
+		// So it is not in the way of the genuine one.
+		export.Records[i] = genuine
+		h.imports(exitOK, "", h.recordFile("genuine.json", export))
+		if here := h.labelsHere(); here[kept[1].CopyID] != "Reader B" {
+			t.Errorf("copies here = %v", here)
+		}
+	})
 
 	t.Run("a changed label", func(t *testing.T) {
 		h := newTraceHarness(t)

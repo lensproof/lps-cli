@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"mime"
 	"mime/multipart"
@@ -303,17 +304,31 @@ func findPhotoKey(store records.Store, key *records.Key, digest, from string) (r
 		return ref, "", storeFailure(err)
 	}
 	ref.ids = indexed
+	// The key is sent with the photo, so every record kept for this file has to give the same one.
+	first := ""
 	for _, id := range indexed {
 		entries, err := store.Photo(id)
 		if err != nil {
 			return ref, "", storeFailure(err)
 		}
-		if len(entries) > 0 {
-			if ref.key, f = storedPhotoKey(store, key, entries[0]); f != nil {
+		// Every entry of one form has the same photo, so one of each form is enough.
+		for _, sealed := range []bool{true, false} {
+			i := slices.IndexFunc(entries, func(e records.Entry) bool { return e.Sealed == sealed })
+			if i < 0 {
+				continue
+			}
+			photoKey, f := storedPhotoKey(store, key, entries[i])
+			if f != nil {
 				return ref, "", f
 			}
-			ref.onDisk = true
-			break
+			if ref.onDisk && photoKey != ref.key {
+				where := "photo " + id
+				if first != id {
+					where = "photos " + first + " and " + id
+				}
+				return ref, "", keptInTheWay("The records kept here hold two photo keys for this file, under " + where + ".")
+			}
+			ref.key, ref.onDisk, first = photoKey, true, id
 		}
 	}
 	if from != "" {
@@ -350,13 +365,29 @@ func findPhotoKey(store records.Store, key *records.Key, digest, from string) (r
 	}
 	slices.Sort(ref.ids)
 	ref.ids = slices.Compact(ref.ids)
-	return ref, given, checkKept(store, key, ref.ids)
+	return ref, given, checkKept(store, key, ref)
+}
+
+// keptInTheWay is the refusal when what is kept here would not let a copy be traced or kept.
+func keptInTheWay(what string) *failure {
+	return fail(exitRefused, "photo_key_conflict", what+" Nothing was sent.").
+		hint("`lps records delete <photoId>` removes every record of that photo here. If some are your own, first run `lps records export -o <new file>`, which leaves out unsealed records, and import that file after the delete.")
 }
 
 // checkKept refuses before the send when a kept photo record that the new copy would join does
-// not open with this key, because the copy could then not be traced with it.
-func checkKept(store records.Store, key *records.Key, ids []string) *failure {
-	for _, id := range ids {
+// not open with this key, or is not of the photo key in ref, because the copy could then not be
+// kept or traced. ref has no photo key when the copy exists already and is being imported.
+func checkKept(store records.Store, key *records.Key, ref photoRef) *failure {
+	for _, id := range ref.ids {
+		if ref.key != "" {
+			p, err := store.PlainPhotoOf(id)
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return storeFailure(err)
+			}
+			if err == nil && p.Key != ref.key {
+				return keptInTheWay("An unsealed record kept here under photo " + id + " has another photo key than this copy would use.")
+			}
+		}
 		entries, err := store.Photo(id)
 		if err != nil {
 			return storeFailure(err)
@@ -365,8 +396,12 @@ func checkKept(store records.Store, key *records.Key, ids []string) *failure {
 			if !e.Sealed || e.Photo.Photo == "" {
 				continue
 			}
-			if _, f := storedPhotoKey(store, key, e); f != nil {
+			photoKey, f := storedPhotoKey(store, key, e)
+			if f != nil {
 				return f
+			}
+			if photoKey == "" {
+				return keptInTheWay("The record kept here for photo " + id + " has no photo key, so no copy can be kept with it.")
 			}
 			if _, err := key.OpenIndex(e.Photo); err != nil {
 				return openFailure(err)
@@ -547,10 +582,22 @@ func keepRecord(store records.Store, key *records.Key, ref photoRef, digest, lab
 // keepTrace keeps one trace record, sealed to key or unsealed without one, and reads it back.
 // lps copy and lps records import both keep a record only through it.
 func keepTrace(store records.Store, key *records.Key, ref photoRef, a copyAnswer) (photoID, kept string, err error) {
+	photoKey, err := base64.StdEncoding.DecodeString(a.trace.Key)
+	if err != nil {
+		return "", "", err
+	}
 	if key == nil {
 		// A photo's file that is there stays, so it has to be of this key: before a copy is
 		// written beside it, and once it has been.
 		otherKey := errors.New("the photo is kept under this id with another key")
+		// A sealed one cannot be opened here, but its id says which key it is of.
+		sealed, err := store.SealedOf(a.trace.PhotoID, "")
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return "", "", err
+		}
+		if err == nil && records.PhotoID(photoKey, sealed.OrgID) != a.trace.PhotoID {
+			return "", "", otherKey
+		}
 		if there, err := store.PlainPhotoOf(a.trace.PhotoID); err == nil && there.Key != a.trace.Key {
 			return "", "", otherKey
 		}
@@ -565,10 +612,6 @@ func keepTrace(store records.Store, key *records.Key, ref photoRef, a copyAnswer
 			return "", "", err
 		}
 		return a.trace.PhotoID, "plain", nil
-	}
-	photoKey, err := base64.StdEncoding.DecodeString(a.trace.Key)
-	if err != nil {
-		return "", "", err
 	}
 	// Only a photo of this same key lends its organization. For any other, this copy is a first
 	// one, and its record has to carry the photo's half.

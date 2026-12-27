@@ -264,7 +264,7 @@ func (im *importer) trace(path string, data []byte) *failure {
 	slices.Sort(ref.ids)
 	ref.ids = slices.Compact(ref.ids)
 	if im.key != nil {
-		if f := checkKept(im.store, im.key, ref.ids); f != nil {
+		if f := checkKept(im.store, im.key, ref); f != nil {
 			im.skip(path, f)
 			return nil
 		}
@@ -447,6 +447,15 @@ func (im *importer) keepPhoto(rec records.Record) *failure {
 	rec.CopyID, rec.Copy = "", ""
 	if err := im.key.CheckPhoto(rec); err != nil {
 		return openFailure(err)
+	}
+	photoKey, _, err := im.key.OpenPhoto(rec)
+	if err != nil {
+		return openFailure(err)
+	}
+	// With no photo key, nothing ties this photo to its id, so it could lie under the id of
+	// another one.
+	if photoKey == nil {
+		return fail(exitRefused, "record_unreadable", "It has no marked copies to trace, so it was not imported.")
 	}
 	switch _, err := im.store.SealedOf(rec.PhotoID, ""); {
 	case errors.Is(err, fs.ErrNotExist):

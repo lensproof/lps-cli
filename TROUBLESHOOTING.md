@@ -246,8 +246,15 @@ was sent. Run it again when the other one has finished.
 
 ### `photo_key_conflict` (exit 5)
 
-The record in `--photo-key-from` holds another key than the one this photo already has. Nothing was
-sent. Leave out `--photo-key-from`.
+The records do not agree on the photo key of this photo. Nothing was sent.
+
+- The record in `--photo-key-from` holds another key than the one this photo already has. Leave out
+  `--photo-key-from`.
+- Or a record kept on this computer is in the way, because it holds another photo key or none. A
+  record imported from someone else can do this. The message names the photo id.
+  `lps records delete <photoId>` removes every record of that photo on this computer, not only the
+  bad one. If some of them are your own, first run `lps records export -o <new file>`. Then delete the
+  photo and import that file again. The export leaves out unsealed records.
 
 ### `record_write_failed` (exit 1)
 
@@ -312,6 +319,8 @@ From `lps copy`, it can also mean that `lps records rotate` stopped before it wa
 again first.
 `record_does_not_open` means that the key is wrong or the record was changed.
 `record_unreadable` means that the file is not a record, or a part of it is missing.
+`lps records import` also gives it for a photo in an export that has no marked copies. There is
+nothing to trace in it, so it is not imported.
 
 From `lps records import`, `skipped` names each file that was left out, with its code and the reason,
 and the rest were kept. It takes a trace record or a file of `lps records export`. A sealed record on

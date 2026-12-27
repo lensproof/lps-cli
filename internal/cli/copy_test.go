@@ -11,13 +11,17 @@ package cli
 //   - It writes over a file, or writes something that is not the copy.
 //   - It keeps a wrong photo name, time or path for a copy, such as a path the copy is not at,
 //     or keeps them readable in a sealed records folder.
+//   - A record from someone else lies under a photo's id with another key, or with none, and lps
+//     sends that key with the photo, or bills a copy whose record it then cannot keep.
 
 import (
 	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	hexenc "encoding/hex"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"mime/multipart"
 	"net/textproto"
@@ -386,6 +390,154 @@ func TestCopyPhotoKeyFrom(t *testing.T) {
 	h.expect(exitRefused, "photo_key_conflict", h.photo, "--for", "Kim", "--photo-key-from", h.file("other.json", wrong))
 	if len(h.api.requests()) != 2 {
 		t.Fatal("sent")
+	}
+}
+
+// traceFile writes a trace record for --photo-key-from.
+func traceFile(h *harness, name string, trace records.Trace) string {
+	data, err := json.Marshal(trace)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return h.file(name, data)
+}
+
+// refusedForItsKeys runs lps copy and wants it to send nothing, and to say which photo's records
+// are in the way and how to remove them.
+func (h *copyHarness) refusedForItsKeys(photoID string, args ...string) {
+	h.t.Helper()
+	sent := len(h.api.requests())
+	m := h.expect(exitRefused, "photo_key_conflict", args...)
+	if n := len(h.api.requests()) - sent; n != 0 {
+		h.t.Errorf("sent %d requests", n)
+	}
+	message, hint := failureOf(m)
+	if !strings.Contains(message, photoID) || !strings.Contains(hint, "lps records delete") || !strings.Contains(hint, "every record") || !strings.Contains(hint, "lps records export") {
+		h.t.Errorf("message %q, hint %q", message, hint)
+	}
+}
+
+// otherKeyUnder is a plain record with another photo key under photoID, whose copy sorts before
+// the copy copyID or after it.
+func (h *copyHarness) otherKeyUnder(photoID, copyID string, before bool) records.Trace {
+	h.t.Helper()
+	key := photoKey()
+	for {
+		trace := copyTrace(key)
+		trace.PhotoID = photoID
+		if (copyIDOf(trace) < copyID) != before {
+			continue
+		}
+		if err := h.store.AddPlain(trace); err != nil {
+			h.t.Fatal(err)
+		}
+		return trace
+	}
+}
+
+func TestCopySendsNothingWhenTheRecordsKeptForAPhotoHoldTwoKeys(t *testing.T) {
+	for name, before := range map[string]bool{"the other copy sorts first": true, "the other copy sorts last": false} {
+		t.Run(name, func(t *testing.T) {
+			first := copyTrace(photoKey())
+			h := newCopyHarness(t, copyReply(t, first, nil, signedJPEG))
+			m := h.expect(exitOK, "", h.photo, "--for", label)
+			photoID := m["photoId"].(string)
+			h.otherKeyUnder(photoID, m["copyId"].(string), before)
+			h.refusedForItsKeys(photoID, h.photo, "--for", "Sam")
+		})
+	}
+
+	t.Run("two ids kept for one file", func(t *testing.T) {
+		h := newCopyHarness(t, copyReply(t, copyTrace(photoKey()), nil, signedJPEG))
+		first := h.expect(exitOK, "", h.photo, "--for", label)["photoId"].(string)
+		other, err := h.key.Seal("org_01TEST", copyTrace(photoKey()), true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		digest := sha256.Sum256(jpeg)
+		for _, err := range []error{h.store.Add(other), h.store.SetIndex(hexenc.EncodeToString(digest[:]), other.PhotoID)} {
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		h.refusedForItsKeys(other.PhotoID, h.photo, "--for", "Sam")
+		if message, _ := failureOf(h.json()); !strings.Contains(message, first) {
+			t.Errorf("both ids are in the way, and the message is %q", message)
+		}
+	})
+
+	// Two forms of one photo with the same key are an ordinary store.
+	t.Run("one key in both forms", func(t *testing.T) {
+		key := photoKey()
+		h := newCopyHarness(t, copyReply(t, copyTrace(key), nil, signedJPEG), copyReply(t, copyTrace(key), nil, signedJPEG))
+		photoID := h.expect(exitOK, "", h.photo, "--for", label)["photoId"].(string)
+		plain := copyTrace(key)
+		plain.PhotoID = photoID
+		if err := h.store.AddPlain(plain); err != nil {
+			t.Fatal(err)
+		}
+		h.expect(exitOK, "", h.photo, "--for", "Sam")
+		if got := h.api.requests(); got[1].header.Get("X-Lens-Photo-Key") != plain.Key {
+			t.Error("the photo's key was not sent")
+		}
+	})
+}
+
+// A plain record under the photo's real id, from a computer that does not have the photo.
+func TestCopySendsNothingWhenAKeptRecordHasAnotherKeyOrNone(t *testing.T) {
+	for name, flags := range map[string][]string{"a plain copy": {"--plain-record"}, "a sealed copy": nil} {
+		t.Run("another key, "+name, func(t *testing.T) {
+			real := copyTrace(photoKey())
+			h := newCopyHarness(t, copyReply(t, copyTrace(photoKey()), nil, signedJPEG))
+			other := copyTrace(photoKey())
+			other.PhotoID = real.PhotoID
+			if err := h.store.AddPlain(other); err != nil {
+				t.Fatal(err)
+			}
+			from := traceFile(h.harness, "real.json", real)
+			h.refusedForItsKeys(real.PhotoID, append(flags, h.photo, "--for", label, "--photo-key-from", from)...)
+		})
+	}
+
+	t.Run("no key", func(t *testing.T) {
+		real := copyTrace(photoKey())
+		h := newCopyHarness(t, copyReply(t, copyTrace(photoKey()), nil, signedJPEG))
+		if err := h.store.Add(unmarkedPhoto(t, h.key, "org_01TEST", real.PhotoID, jpeg)); err != nil {
+			t.Fatal(err)
+		}
+		h.refusedForItsKeys(real.PhotoID, h.photo, "--for", label, "--photo-key-from", traceFile(h.harness, "real.json", real))
+		// Kept for this file, so no record file is needed to come upon it.
+		digest := sha256.Sum256(jpeg)
+		if err := h.store.SetIndex(hexenc.EncodeToString(digest[:]), real.PhotoID); err != nil {
+			t.Fatal(err)
+		}
+		h.refusedForItsKeys(real.PhotoID, h.photo, "--for", label)
+	})
+}
+
+// A plain record is not kept under the id of a sealed photo of another key.
+func TestCopyKeepsNoPlainRecordUnderASealedPhotoOfAnotherKey(t *testing.T) {
+	second := copyTrace(photoKey())
+	h := newCopyHarness(t)
+	r, err := h.key.Seal("org_01TEST", copyTrace(photoKey()), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.store.Add(r); err != nil {
+		t.Fatal(err)
+	}
+	second.PhotoID = r.PhotoID
+
+	// Where lps can know of the photo before it sends, it sends nothing.
+	h.expect(exitUsage, "no_records_key", h.photo, "--for", label, "--plain-record", "--photo-key-from", traceFile(h.harness, "second.json", second))
+	if n := len(h.api.requests()); n != 0 {
+		t.Fatalf("sent %d requests", n)
+	}
+	// Only the answer names the id here.
+	h.api.replies = []reply{copyReply(t, second, nil, signedJPEG)}
+	h.expect(exitInternal, "record_write_failed", h.photo, "--for", label, "--plain-record")
+	if _, err := h.store.PlainPhotoOf(r.PhotoID); !errors.Is(err, fs.ErrNotExist) || len(h.outputs()) != 0 {
+		t.Errorf("a plain record was kept beside it: %v, %v", err, h.outputs())
 	}
 }
 
