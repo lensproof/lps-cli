@@ -325,7 +325,9 @@ again first.
 `record_does_not_open` means that the key is wrong or the record was changed.
 `record_unreadable` means that the file is not a record, or a part of it is missing.
 `lps records import` also gives it for a photo in an export that has no marked copies. There is
-nothing to trace in it, so it is not imported.
+nothing to trace in it, so it is not imported. And it gives it for a record whose picture
+`lps trace` could not send, which has to be a whole JPEG or PNG of at most 1,000,000 bytes, with each
+side from 8 to 4,096 pixels.
 
 From `lps records import`, `skipped` names each file that was left out, with its code and the reason,
 and the rest were kept. It takes a trace record or a file of `lps records export`. A sealed record on

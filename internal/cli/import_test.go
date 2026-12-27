@@ -19,6 +19,10 @@ package cli
 //   - A file name or a label sends control sequences to the terminal.
 //   - A record or a label from someone else is kept in a file too large to be read back, and then
 //     nothing here can be listed or traced.
+//   - It keeps a record with a picture lps trace cannot send, and every trace that compares it
+//     fails.
+//   - It keeps a photo with no photo key under the id of another photo, or a plain record with
+//     another key there, and the next copy is sent the wrong key or billed and not kept.
 
 import (
 	"bytes"
@@ -33,6 +37,9 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"image"
+	stdjpeg "image/jpeg"
+	"image/png"
 	"io/fs"
 	"maps"
 	"os"
@@ -1111,6 +1118,67 @@ func TestImportSkipsWhatAnExportHoldsThatItCannotUse(t *testing.T) {
 	})
 }
 
+// A record whose picture lps trace could not send would make every trace that compares it fail.
+func TestImportSkipsARecordWhosePictureTraceCouldNotSend(t *testing.T) {
+	var pngPicture bytes.Buffer
+	if err := png.Encode(&pngPicture, image.NewGray(image.Rect(0, 0, 8, 8))); err != nil {
+		t.Fatal(err)
+	}
+	padded := func(n int) []byte { return append(bytes.Clone(smallJPEG), make([]byte, n-len(smallJPEG))...) }
+	// Enough grain that cutting its end leaves the whole header and part of the picture.
+	grain := image.NewGray(image.Rect(0, 0, 64, 64))
+	for i := range grain.Pix {
+		grain.Pix[i] = byte(i * 37)
+	}
+	var grainy bytes.Buffer
+	if err := stdjpeg.Encode(&grainy, grain, nil); err != nil {
+		t.Fatal(err)
+	}
+	for what, c := range map[string]struct {
+		picture []byte
+		taken   bool
+	}{
+		"a JPEG":                   {picture: smallJPEG, taken: true},
+		"a PNG":                    {picture: pngPicture.Bytes(), taken: true},
+		"1,000,000 bytes":          {picture: padded(1_000_000), taken: true},
+		"1,000,001 bytes":          {picture: padded(1_000_001)},
+		"only the start of a JPEG": {picture: jpeg},
+		"a JPEG that is cut off":   {picture: grainy.Bytes()[:grainy.Len()-100]},
+		"a PNG that is cut off":    {picture: pngPicture.Bytes()[:40]},
+		"a side under 8 pixels":    {picture: jpegOf(7, 8)},
+		"4,096 pixels on one side": {picture: jpegOf(4096, 8), taken: true},
+		"a side over 4,096 pixels": {picture: jpegOf(8, 4097)},
+		"not a JPEG or PNG at all": {picture: []byte("GIF89a")},
+	} {
+		t.Run(what, func(t *testing.T) {
+			h := newTraceHarness(t)
+			a := newShot(1, toward(0.9))
+			a.picture = c.picture
+			export, _ := h.exportOf(h.key, a)
+			for form, file := range map[string]string{
+				"a trace record": h.recordFile(consoleFile, h.trace(a, "org_01TEST")),
+				"an export":      h.recordFile("export.json", export),
+			} {
+				h.store = records.Store{Dir: filepath.Join(t.TempDir(), "records")}
+				h.vars["LPS_RECORDS_DIR"] = h.store.Dir
+				if c.taken {
+					if m := h.imports(exitOK, "", file); tally(t, m)[0] != 1 {
+						t.Errorf("%s: %v", form, m)
+					}
+					continue
+				}
+				m := h.imports(exitRefused, "record_unreadable", file)
+				if message, _ := failureOf(m); !strings.Contains(message, "picture") {
+					t.Errorf("%s: message = %q", form, message)
+				}
+				if tally(t, m)[0] != 0 || len(h.entries()) != 0 {
+					t.Errorf("%s: %v", form, m)
+				}
+			}
+		})
+	}
+}
+
 func TestImportReadsAnExportLargerThanOneRecord(t *testing.T) {
 	h := newTraceHarness(t)
 	var shots []shot
@@ -1393,7 +1461,7 @@ func TestImportKeepsNothingItCouldNotReadBack(t *testing.T) {
 		t.Run("a picture of a million bytes is kept, "+name, func(t *testing.T) {
 			h := newTraceHarness(t)
 			large := good
-			large.picture = append([]byte{0xff, 0xd8, 0xff, 0xe0}, bytes.Repeat([]byte{7}, 999_996)...)
+			large.picture = append(bytes.Clone(smallJPEG), make([]byte, 1_000_000-len(smallJPEG))...)
 			copied := h.trace(large, "org_01TEST")
 			m := h.imports(exitOK, "", append(flags, h.recordFile(consoleFile, copied))...)
 			if tally(t, m) != [4]int{1, 0, 1, 0} {

@@ -6,6 +6,7 @@ package cli
 // and the files stay as they are.
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/base64"
@@ -13,6 +14,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	_ "image/jpeg" // for image.Decode
+	_ "image/png"  // for image.Decode
 	"io"
 	"io/fs"
 	"maps"
@@ -231,10 +235,32 @@ func traceRecord(data []byte) (records.Trace, error) {
 	switch {
 	case !records.IsID(t.PhotoID):
 		return t.Trace, errors.New("the trace record's photoId is missing or not as the API writes it")
-	case !isPicture(picture):
-		return t.Trace, errors.New("the trace record's picture is not a JPEG or PNG")
+	case !usablePicture(picture):
+		return t.Trace, errors.New("the trace record's picture is not a JPEG or PNG that lps trace can send")
 	}
 	return t.Trace, nil
+}
+
+// What the Sign API takes as a reference picture: at most this many bytes, and no side under
+// this many pixels. The longest side it writes is 1,024 pixels, and the bound here is well above
+// that, so that decoding a picture takes little memory.
+const (
+	maxPictureBytes                = 1_000_000
+	minPictureSide, maxPictureSide = 8, 4096
+)
+
+// usablePicture says whether data is a reference picture that lps trace can send. One that it
+// cannot would make every trace that compares it fail.
+func usablePicture(data []byte) bool {
+	if !isPicture(data) || len(data) > maxPictureBytes {
+		return false
+	}
+	size, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || min(size.Width, size.Height) < minPictureSide || max(size.Width, size.Height) > maxPictureSide {
+		return false
+	}
+	_, _, err = image.Decode(bytes.NewReader(data))
+	return err == nil
 }
 
 func (im *importer) trace(path string, data []byte) *failure {
@@ -448,7 +474,7 @@ func (im *importer) keepPhoto(rec records.Record) *failure {
 	if err := im.key.CheckPhoto(rec); err != nil {
 		return openFailure(err)
 	}
-	photoKey, _, err := im.key.OpenPhoto(rec)
+	photoKey, picture, err := im.key.OpenPhoto(rec)
 	if err != nil {
 		return openFailure(err)
 	}
@@ -456,6 +482,9 @@ func (im *importer) keepPhoto(rec records.Record) *failure {
 	// another one.
 	if photoKey == nil {
 		return fail(exitRefused, "record_unreadable", "It has no marked copies to trace, so it was not imported.")
+	}
+	if !usablePicture(picture) {
+		return fail(exitRefused, "record_unreadable", "Its picture is not a JPEG or PNG that lps trace can send, so it was not imported.")
 	}
 	switch _, err := im.store.SealedOf(rec.PhotoID, ""); {
 	case errors.Is(err, fs.ErrNotExist):

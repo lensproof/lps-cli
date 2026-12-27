@@ -41,6 +41,8 @@ import (
 	hexenc "encoding/hex"
 	"encoding/json"
 	"fmt"
+	"image"
+	stdjpeg "image/jpeg"
 	"io"
 	"log"
 	"math"
@@ -203,8 +205,21 @@ type shot struct {
 	model        string
 }
 
+// smallJPEG is a real 8 by 8 pixel JPEG, which import takes as a reference picture.
+var smallJPEG = jpegOf(8, 8)
+
+// jpegOf is a gray JPEG of that size.
+func jpegOf(width, height int) []byte {
+	var b bytes.Buffer
+	if err := stdjpeg.Encode(&b, image.NewGray(image.Rect(0, 0, width, height)), nil); err != nil {
+		panic(err)
+	}
+	return b.Bytes()
+}
+
+// The bytes after a JPEG's end tell one shot's picture from another's.
 func newShot(n byte, print []float64) shot {
-	return shot{key: photoKey(), picture: append(append([]byte{}, jpeg...), 'p', n), print: print, model: "sscd-1"}
+	return shot{key: photoKey(), picture: append(bytes.Clone(smallJPEG), 'p', n), print: print, model: "sscd-1"}
 }
 
 func (h *traceHarness) trace(s shot, org string) records.Trace {

@@ -5,9 +5,12 @@ package main
 // record, or running the same command again does not finish the rest.
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"image"
+	stdjpeg "image/jpeg"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,11 +34,16 @@ func TestKilledImportLeavesWholeRecordsAndARerunFinishes(t *testing.T) {
 	if err := key.WriteNew(keyFile); err != nil {
 		t.Fatal(err)
 	}
+	// Import takes only a picture that opens as one.
+	var picture bytes.Buffer
+	if err := stdjpeg.Encode(&picture, image.NewGray(image.Rect(0, 0, 8, 8)), nil); err != nil {
+		t.Fatal(err)
+	}
 	// The records as another computer exports them.
 	first := records.Store{Dir: filepath.Join(dir, "first")}
 	for range importedPhotos {
 		trace := records.Trace{Version: 1, Key: base64.StdEncoding.EncodeToString(random(32)), Name: hex.EncodeToString(random(32)),
-			Picture: base64.StdEncoding.EncodeToString(jpeg), FingerprintModel: "sscd-1", Fingerprint: json.RawMessage(`[0.5]`)}
+			Picture: base64.StdEncoding.EncodeToString(picture.Bytes()), FingerprintModel: "sscd-1", Fingerprint: json.RawMessage(`[0.5]`)}
 		r, err := key.Seal("org_01TEST", trace, true)
 		if err != nil {
 			t.Fatal(err)
