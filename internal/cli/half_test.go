@@ -16,6 +16,8 @@ package cli
 //   - A half kept apart is saved with Lens Proof under an id that is no organization.
 //   - A photo of an export is kept with no copy, where it can stand in for one that comes later,
 //     and nothing says so.
+//   - lps says to delete a photo and import its records again, and the person then pays for a
+//     copy that they have, because lps no longer knows which file the photo was.
 
 import (
 	"bytes"
@@ -24,9 +26,11 @@ import (
 	"image/color"
 	stdjpeg "image/jpeg"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lensproof/lps-cli/internal/records"
 )
@@ -264,6 +268,49 @@ func TestAPlainRecordThatCannotBeKeptSaysWhichPhotoIsInTheWay(t *testing.T) {
 	}
 }
 
+const keepTheKey = "--photo-key-from <a record of it>"
+
+func TestTheAdviceToDeleteAndImportSaysHowToKeepThePhotoKey(t *testing.T) {
+	h := newTraceHarness(t)
+	mine := ownShot()
+	answer := h.trace(mine, "org_01TEST")
+	h.tr.copied = copyReply(t, answer, nil, signedJPEG)
+	photo := h.file("photo.jpg", jpeg)
+	run := func(exit int, args ...string) map[string]any {
+		t.Helper()
+		h.stdout.Reset()
+		if code := h.run(append(args, "--json")...); code != exit {
+			t.Fatalf("%v: exit %d\n%s", args, code, h.stdout.String())
+		}
+		return h.json()
+	}
+	photoID := run(exitOK, "copy", photo, "--for", "Dana")["photoId"].(string)
+	export := filepath.Join(t.TempDir(), "export.json")
+	run(exitOK, "records", "export", "-o", export)
+	run(exitOK, "records", "delete", photoID, "--yes")
+	run(exitOK, "records", "import", export)
+
+	// Long after, when the state folder no longer holds the first run.
+	h.now = h.now.Add(31 * 24 * time.Hour)
+	sent := len(h.api.requests())
+	m := run(exitNeedsNewKey, "copy", photo, "--for", "Dana", "--photo-key-from", filepath.Join(h.store.Dir, photoID, "photo.json"))
+	if errCode(m) != "copy_exists" || len(h.api.requests()) != sent {
+		t.Errorf("%v", m)
+	}
+
+	planted := h.trace(newShot(2, toward(0.2)), "org_01TEST")
+	planted.PhotoID = records.PhotoID(mine.key, "org_01PLANTED")
+	if err := h.store.AddPlain(planted); err != nil {
+		t.Fatal(err)
+	}
+	from := answer
+	from.PhotoID = planted.PhotoID
+	m = run(exitRefused, "copy", photo, "--for", "Sam", "--photo-key-from", h.recordFile("from.json", from))
+	if _, hint := failureOf(m); errCode(m) != "photo_key_conflict" || !strings.Contains(hint, keepTheKey) {
+		t.Errorf("%v", m)
+	}
+}
+
 func TestOnlyTheSameHalfIsJoined(t *testing.T) {
 	mine := ownShot()
 	if again := sceneOf(1, 256, 64, 60); bytes.Equal(again, mine.picture) {
@@ -350,7 +397,7 @@ func TestAnExportIsNotJoinedToAnotherHalf(t *testing.T) {
 	m = h.imports(exitRefused, "photo_key_conflict", file)
 	message, hint := failureOf(m)
 	if !strings.Contains(message, photoID) || !strings.Contains(hint, "not the picture of this photo") ||
-		!strings.Contains(hint, "`lps records delete "+photoID+"`") || !strings.Contains(hint, "import your own file again") {
+		!strings.Contains(hint, "`lps records delete "+photoID+"`") || !strings.Contains(hint, "import your own file again") || !strings.Contains(hint, keepTheKey) {
 		t.Errorf("message %q, hint %q", message, hint)
 	}
 	// The photo and its copy are each named, and nothing of either is kept, the label included.

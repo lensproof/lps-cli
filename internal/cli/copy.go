@@ -369,10 +369,14 @@ func findPhotoKey(store records.Store, key *records.Key, digest, from string) (r
 	return ref, given, checkKept(store, key, ref)
 }
 
+// fileForgotten is what a delete takes that an import does not give back: which file the photo
+// was, and with it the photo key of the next copy.
+const fileForgotten = " After a delete, lps no longer knows which file the photo was. To copy that file again, add --photo-key-from <a record of it>. Without it the copy gets a new photo key and can be billed again."
+
 // keptInTheWay is the refusal when what is kept here would not let a copy be traced or kept.
 func keptInTheWay(what string) *failure {
 	return fail(exitRefused, "photo_key_conflict", what+" Nothing was sent.").
-		hint("`lps records delete <photoId>` removes every record of that photo here. If some are your own, first run `lps records export -o <new file>`, which leaves out unsealed records, and import that file after the delete.")
+		hint("`lps records delete <photoId>` removes every record of that photo here. If some are your own, first run `lps records export -o <new file>`, which leaves out unsealed records, and import that file after the delete." + fileForgotten)
 }
 
 // checkKept refuses before the send when a kept photo record that the new copy would join does

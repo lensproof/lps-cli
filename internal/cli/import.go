@@ -668,7 +668,7 @@ func (im *importer) keepPhoto(ctx context.Context, rec records.Record) (kept boo
 	}
 	f = fail(exitRefused, "photo_key_conflict", "The photo kept here under this id has another picture or fingerprint, so neither this one nor its copies were imported.")
 	return false, f.hint("One of the two is not the picture of this photo. `lps records delete " + rec.PhotoID + "` removes all its records here. " +
-		"Then import your own file again.")
+		"Then import your own file again." + fileForgotten)
 }
 
 // keepCopy keeps one copy of an export, once it opens with the key of the photo's part that is

@@ -130,6 +130,11 @@ photo of an export cannot move to another id, so it is skipped with its copies, 
 `photo_key_conflict`. When an export holds a photo and none of its copies, the photo is kept and
 import says so.
 
+After `lps records delete`, lps no longer knows which file the photo was, also when you import its
+records again. To copy that file again, add `--photo-key-from` with a record of it, such as
+`photo.json` in its folder under the records folder. Without it the copy gets a new photo key, and it
+can be billed again.
+
 Import records only from someone you trust. The sender decides who a copy is said to be for, and
 someone with your public records key can seal a label for a copy that has none. Imported records are
 compared in every later `lps trace` and can push your own out of the five that are compared.

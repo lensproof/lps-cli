@@ -260,6 +260,10 @@ The records do not agree on this photo. Nothing was sent.
   its copies were imported. `lps records delete <photoId>` removes all its records here. Then import
   your own file again.
 
+After a delete, lps no longer knows which file the photo was, also when you import its records again.
+To copy that file again, add `--photo-key-from` with a record of it, such as `photo.json` in its folder
+under the records folder. Without it the copy gets a new photo key, and it can be billed again.
+
 ### `record_write_failed` (exit 1)
 
 The API made the copy, and lps could not keep its trace record. A copy without a record can never be
@@ -269,7 +273,7 @@ same command again, without `--new-copy`.
 A message that a record under a photo id has another photo key means that a file there is in the way.
 `lps records delete <photoId>` removes every record of that photo here. If some of them are your own,
 first run `lps records export -o <new file>`, and import that file after the delete. The export leaves
-out unsealed records.
+out unsealed records. To copy a deleted photo's file again, see `photo_key_conflict`.
 
 From `lps records import` it exits `5`, and `skipped` names the file whose record or label could not
 be kept. Nothing was sent or billed. A record or a label that would be too large to read back is
