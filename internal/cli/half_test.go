@@ -446,6 +446,21 @@ func cornered(t *testing.T, picture []byte) []byte {
 	return b.Bytes()
 }
 
+func TestImportSaysAPhotoHasNoCopyWhenTheFileHasOnlyAJunkOne(t *testing.T) {
+	h := newTraceHarness(t)
+	export, _ := h.exportOf(h.key, ownShot())
+	export.Labels = []records.Label{}
+	for i := range export.Records {
+		if export.Records[i].CopyID != "" {
+			export.Records[i].CopyID, export.Records[i].Photo, export.Records[i].Index = "junk", "", ""
+		}
+	}
+	m := h.imports(exitRefused, "record_unreadable", h.recordFile("export.json", export))
+	if m["photosKeptWithoutCopies"] != 1.0 {
+		t.Errorf("%v", m)
+	}
+}
+
 func TestAnExportIsNotJoinedToAnotherHalf(t *testing.T) {
 	h := newTraceHarness(t)
 	mine := ownShot()

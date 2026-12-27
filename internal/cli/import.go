@@ -494,8 +494,8 @@ func (im *importer) export(ctx context.Context, path string, r io.Reader) *failu
 	}
 	var copies []records.Record
 	var labels []records.Label
-	failed := map[string]*failure{}                        // why a photo, by its id, or a copy, by both ids, was not kept
-	added, hasCopy := map[string]bool{}, map[string]bool{} // by photo id: newly kept, and with a copy in the file
+	failed := map[string]*failure{} // why a photo, by its id, or a copy, by both ids, was not kept
+	added := map[string]bool{}      // the ids of the photos that this file added
 	skipCopy := func(rec records.Record, f *failure) {
 		if records.IsID(rec.PhotoID) && records.IsID(rec.CopyID) {
 			failed[rec.PhotoID+"/"+rec.CopyID] = f
@@ -509,9 +509,6 @@ func (im *importer) export(ctx context.Context, path string, r io.Reader) *failu
 	// millions of them takes no memory.
 	err := records.ReadExport(r, func(rec records.Record) error {
 		isPhoto := rec.Photo != "" || rec.Index != ""
-		if rec.Copy != "" || rec.CopyID != "" {
-			hasCopy[rec.PhotoID] = true
-		}
 		if isPhoto {
 			kept, f := im.keepPhoto(ctx, rec)
 			if kept {
@@ -551,11 +548,10 @@ func (im *importer) export(ctx context.Context, path string, r io.Reader) *failu
 		im.skip(path, unreadable(err))
 	}
 
-	for id := range added {
-		if !hasCopy[id] {
-			im.noCopy++
-		}
+	for _, rec := range copies {
+		delete(added, rec.PhotoID)
 	}
+	im.noCopy += len(added)
 
 	first := len(im.copies)
 	photoKeys := map[string][]byte{}

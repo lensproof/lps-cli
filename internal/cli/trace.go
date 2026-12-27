@@ -434,8 +434,8 @@ func shortlist(photos []*tracedPhoto, model string, regions [][]float64) (best [
 }
 
 // candidates is the five best of the pictures ranked, and how many photos had a picture left out
-// because there were five already. A photo that is only saved has no picture here, so it is read first, and one
-// that cannot be used gives its place to the next.
+// because there were five already. A photo that is only saved has no picture here, so it is read
+// first, and one that cannot be used gives its place to the next.
 func (c *cmd) candidates(ctx context.Context, client *api.Client, key *records.Key, kept *keptPhotos, ranked []lookalike) (best []lookalike, left int, f *failure) {
 	for i, l := range ranked {
 		if len(best) == maxReferences {
@@ -849,11 +849,11 @@ func (c *cmd) traceResult(input string, picture []byte, key *records.Key, kept *
 		}
 		if details != nil {
 			// Only whether a file is there: the signed copy is never opened.
-			found := isThere(details.CopyPath)
+			there := isThere(details.CopyPath)
 			result["photoName"], result["madeAt"] = details.PhotoName, details.Made.UTC().Format(time.RFC3339)
-			result["copyPath"], result["copyPathFound"] = details.CopyPath, found
+			result["copyPath"], result["copyPathFound"] = details.CopyPath, there
 			gone := ""
-			if !found {
+			if !there {
 				gone = " (not there now)"
 			}
 			fmt.Fprintf(both, "Photo: %s\nMade: %s\n", api.Printable(details.PhotoName), details.Made.Local().Format(time.DateOnly))
