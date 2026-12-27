@@ -17,8 +17,11 @@ package cli
 //   - It is stopped part way, and running it again does not finish.
 //   - It keeps a copy under a second photo id, so lps copy, save or delete miss a part of it.
 //   - A file name or a label sends control sequences to the terminal.
+//   - A record or a label from someone else is kept in a file too large to be read back, and then
+//     nothing here can be listed or traced.
 
 import (
+	"bytes"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -1193,4 +1196,140 @@ func TestImportOfASavedExportBringsTheRecordsIn(t *testing.T) {
 	if m := h.imports(exitOK, "", out); tally(t, m) != [4]int{0, 2, 0, 0} {
 		t.Errorf("again: %v", m)
 	}
+}
+
+// unescaped is v as JSON with "<" as the one byte that it is, as a browser writes it.
+func unescaped(t *testing.T, v any) []byte {
+	t.Helper()
+	var data bytes.Buffer
+	enc := json.NewEncoder(&data)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		t.Fatal(err)
+	}
+	return data.Bytes()
+}
+
+// readable fails unless everything here can still be listed, and the copy of s traced.
+func (h *traceHarness) readable(s shot, copied records.Trace) {
+	h.t.Helper()
+	if code := h.run("records", "list", "--json"); code != exitOK {
+		h.t.Fatalf("records list: exit %d %s", code, h.stdout.String())
+	}
+	h.tr.shows, h.tr.matched = s.picture, copied.Name
+	if traced := h.expect(exitOK, "", h.suspect); traced["copyId"] != copyIDOf(copied) {
+		h.t.Errorf("trace = %v", traced)
+	}
+}
+
+func TestImportKeepsNothingItCouldNotReadBack(t *testing.T) {
+	good, bad := newShot(1, toward(0.9)), newShot(2, toward(0.2))
+	// long fits in a record file, and sealed and in base64 it does not. angles is one byte a
+	// character in the file that is read, and six as lps writes it.
+	long, angles := strings.Repeat("m", 3_500_000), strings.Repeat("<", 3_900_000)
+	model := func(text string) func(*traceHarness) string {
+		return func(h *traceHarness) string {
+			trace := h.trace(bad, "org_01TEST")
+			trace.FingerprintModel = text
+			return h.file("large.json", unescaped(h.t, trace))
+		}
+	}
+	export := func(h *traceHarness) string {
+		r, err := h.key.Seal(strings.Repeat("<", 1_000_000), h.trace(bad, "org_01TEST"), true)
+		if err != nil {
+			h.t.Fatal(err)
+		}
+		label, err := h.key.SealLabel(r.PhotoID, r.CopyID, "Kim Poe")
+		if err != nil {
+			h.t.Fatal(err)
+		}
+		photo, copied := r, r
+		photo.CopyID, photo.Copy = "", ""
+		copied.KeyID, copied.Suite, copied.Index, copied.Photo = "", "", "", ""
+		return h.file("export.json", unescaped(h.t, records.Export{Version: 1,
+			Records: []records.Record{photo, copied}, Labels: []records.Label{label}}))
+	}
+	for _, c := range []struct {
+		name  string
+		flags []string
+		file  func(*traceHarness) string
+		skips int
+	}{
+		{"a model that sealing makes too long", nil, model(long), 1},
+		{"a model of characters that take six bytes, sealed", nil, model(angles), 1},
+		{"a model of characters that take six bytes, unsealed", []string{"--plain-record"}, model(angles), 1},
+		// The photo and the copy are each named.
+		{"an export whose organization id takes six bytes a character", nil, export, 2},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newTraceHarness(t)
+			copied := h.trace(good, "org_01TEST")
+			args := append(c.flags, c.file(h), h.recordFile(consoleFile, copied))
+			for _, want := range [][4]int{{1, 0, 1, c.skips}, {0, 1, 0, c.skips}} {
+				m := h.imports(exitRefused, "record_write_failed", args...)
+				if tally(t, m) != want {
+					t.Fatalf("want %v: %v", want, tally(t, m))
+				}
+				photos, err := filepath.Glob(filepath.Join(h.store.Dir, strings.Repeat("?", 32)))
+				if err != nil || len(photos) != 1 {
+					t.Errorf("%d photo folders, want the good one only", len(photos))
+				}
+				h.readable(good, copied)
+			}
+		})
+	}
+
+	for _, c := range []struct {
+		name  string
+		flags []string
+		label string
+	}{
+		{"a label that sealing makes too long", nil, long},
+		{"a label of characters that take six bytes, unsealed", []string{"--plain-record"}, strings.Repeat("<", 1_000_000)},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newTraceHarness(t)
+			copied := h.trace(good, "org_01TEST")
+			file := h.recordFile(consoleFile, copied)
+			for _, want := range [][4]int{{1, 0, 0, 1}, {0, 1, 0, 1}} {
+				m := h.imports(exitRefused, "record_write_failed", append(c.flags, "--for", c.label, file)...)
+				if tally(t, m) != want {
+					t.Fatalf("want %v: %v", want, tally(t, m))
+				}
+				if why := listOf(t, m, "skipped")[0]["message"].(string); !strings.Contains(why, "label could not be kept") {
+					t.Errorf("message = %q", why)
+				}
+				h.readable(good, copied)
+			}
+			if m := h.imports(exitOK, "", append(c.flags, "--for", "Sam Roe", file)...); tally(t, m) != [4]int{0, 1, 1, 0} {
+				t.Errorf("a label that fits: %v", m)
+			}
+		})
+	}
+
+	for name, flags := range map[string][]string{"sealed": nil, "unsealed": {"--plain-record"}} {
+		t.Run("a picture of a million bytes is kept, "+name, func(t *testing.T) {
+			h := newTraceHarness(t)
+			large := good
+			large.picture = append([]byte{0xff, 0xd8, 0xff, 0xe0}, bytes.Repeat([]byte{7}, 999_996)...)
+			copied := h.trace(large, "org_01TEST")
+			m := h.imports(exitOK, "", append(flags, h.recordFile(consoleFile, copied))...)
+			if tally(t, m) != [4]int{1, 0, 1, 0} {
+				t.Fatalf("%v", m)
+			}
+			h.readable(large, copied)
+		})
+	}
+
+	t.Run("lps copy with a label too long to keep", func(t *testing.T) {
+		h := newTraceHarness(t)
+		h.tr.copied = copyReply(t, h.trace(good, "org_01TEST"), nil, signedJPEG)
+		code := h.run("copy", h.file("harbour.jpg", jpeg), "--for", strings.Repeat("<", 1<<20), "--plain-record", "--json")
+		if code != exitInternal || errCode(h.json()) != "record_write_failed" {
+			t.Fatalf("exit %d %s", code, h.stdout.String())
+		}
+		if code := h.run("records", "list", "--json"); code != exitOK {
+			t.Fatalf("records list: exit %d %s", code, h.stdout.String())
+		}
+	})
 }

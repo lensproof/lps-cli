@@ -10,6 +10,7 @@ package records
 //   - A copy file, an index entry, an id or a plain record changes.
 //   - It counts a part as moved while it is not, or trusts the key id a file names.
 //   - A failed write or Ctrl-C leaves a file half written, or a later run cannot finish.
+//   - A file is replaced by one that is too large to be read back.
 //   - A symlink, or a folder others can write, makes it write what is not the store's.
 //   - It runs while a copy or a delete is using the records.
 
@@ -755,4 +756,30 @@ func TestStoreLockIsSharedByManyOrHeldByOne(t *testing.T) {
 	got, err := s.ShareStore(ctx, waiting)
 	must(t, err)
 	got()
+}
+
+func TestRotateNeverLeavesAFileThatCannotBeRead(t *testing.T) {
+	s, from, to := Store{Dir: filepath.Join(t.TempDir(), "records")}, newKey(t), newKey(t)
+	// Another tool can write "<" as one byte where lps writes six, so this file grows when it is
+	// written again.
+	r, err := from.Seal(strings.Repeat("<", maxRecordFile/5), newTrace(t), true)
+	must(t, err)
+	r.CopyID, r.Copy = "", ""
+	var data bytes.Buffer
+	enc := json.NewEncoder(&data)
+	enc.SetEscapeHTML(false)
+	must(t, enc.Encode(r))
+	must(t, os.MkdirAll(filepath.Join(s.Dir, r.PhotoID), 0o700))
+	must(t, os.WriteFile(filepath.Join(s.Dir, r.PhotoID, "photo.json"), data.Bytes(), 0o600))
+	before := files(t, s)
+
+	if _, err := s.Rotate(context.Background(), from, to); err == nil {
+		t.Error("rotate says that it moved a record that it could not write")
+	}
+	if !maps.Equal(files(t, s), before) {
+		t.Error("the file changed")
+	}
+	if _, err := s.Photo(r.PhotoID); err != nil {
+		t.Error("the photo cannot be read:", err)
+	}
 }

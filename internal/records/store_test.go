@@ -4,6 +4,7 @@ package records
 //
 // Ways it can fail a user:
 //   - A record is written half, or a second write replaces the first, and a copy cannot be traced.
+//   - A file is written that is too large to be read back, and then nothing here can be listed.
 //   - Another user on the computer can read the records.
 //   - Another user plants records in a folder they can write, and a trace believes them.
 //   - A photo id from outside, such as "../..", reads or deletes files outside the folder.
@@ -326,6 +327,31 @@ func TestStoreNeverWritesHalfAPhotoRecord(t *testing.T) {
 		}
 		if entries, err := s.List(); err != nil || len(entries) != 0 {
 			t.Errorf("%s: something was written: %v %v", name, entries, err)
+		}
+	}
+}
+
+func TestStoreWritesNothingItCouldNotReadBack(t *testing.T) {
+	k, tr := newKey(t), newTrace(t)
+	r := seal(t, k, tr, true)
+	huge := strings.Repeat("A", maxRecordFile)
+	wide := tr
+	wide.PhotoID, wide.FingerprintModel = strings.Repeat("ab", 16), huge
+	for name, add := range map[string]func(Store) error{
+		"a photo's part": func(s Store) error { bad := r; bad.Index = huge; return s.Add(bad) },
+		"a copy's part beside a photo's part that fits": func(s Store) error { bad := r; bad.Copy = huge; return s.Add(bad) },
+		"a label": func(s Store) error {
+			return s.AddLabel(Label{Version: Version, PhotoID: r.PhotoID, CopyID: r.CopyID, Label: huge})
+		},
+		"a plain record": func(s Store) error { return s.AddPlain(wide) },
+		"a plain label":  func(s Store) error { return s.AddPlainLabel(r.PhotoID, r.CopyID, huge, nil) },
+	} {
+		s := Store{Dir: filepath.Join(t.TempDir(), "records")}
+		if add(s) == nil {
+			t.Errorf("%s: kept", name)
+		}
+		if _, err := os.Stat(s.Dir); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s: something was made: %v", name, err)
 		}
 	}
 }

@@ -88,8 +88,9 @@ func about(f *failure, what string) *failure {
 	return &named
 }
 
-func notKept(err error) *failure {
-	return fail(exitRefused, "record_write_failed", fmt.Sprintf("The record could not be kept: %v.", err))
+// notKept is why a record or a label, as what says, could not be written.
+func notKept(what string, err error) *failure {
+	return fail(exitRefused, "record_write_failed", fmt.Sprintf("The %s could not be kept: %v.", what, err))
 }
 
 func keptDoesNotOpen() *failure {
@@ -276,13 +277,13 @@ func (im *importer) trace(path string, data []byte) *failure {
 
 	photoID, _, err := keepTrace(im.store, im.key, ref, copyAnswer{trace: t, copyID: copyID})
 	if err != nil {
-		im.skip(path, notKept(err))
+		im.skip(path, notKept("record", err))
 		return nil
 	}
 	row := importedCopy{PhotoID: photoID, CopyID: copyID, File: path}
 	if label != "" {
 		if err := keepLabel(im.store, im.key, photoID, copyID, label, nil); err != nil {
-			im.skip(path, notKept(err))
+			im.skip(path, notKept("label", err))
 		} else {
 			im.labels++
 			row.Label = label
@@ -333,11 +334,11 @@ func (im *importer) alreadyHere(path string, t records.Trace, mine []records.Ent
 			}
 		}
 		if err := keepLabel(im.store, sealTo, at.PhotoID, at.CopyID, label, nil); err != nil {
-			im.skip(path, notKept(err))
-			return
+			im.skip(path, notKept("label", err))
+		} else {
+			im.labels++
+			kept = label
 		}
-		im.labels++
-		kept = label
 	case kept != "":
 		im.note("%s: copy %s is kept for %s, and stays so. The label %s was not used.", path, at.CopyID, kept, label)
 	}
@@ -450,7 +451,7 @@ func (im *importer) keepPhoto(rec records.Record) *failure {
 	switch _, err := im.store.SealedOf(rec.PhotoID, ""); {
 	case errors.Is(err, fs.ErrNotExist):
 		if err := im.store.Add(rec); err != nil {
-			return notKept(err)
+			return notKept("record", err)
 		}
 	case err != nil:
 		return unreadable(err)
@@ -491,7 +492,7 @@ func (im *importer) keepCopy(rec records.Record, photoKeys map[string][]byte, fa
 	switch there, err := im.store.SealedOf(rec.PhotoID, rec.CopyID); {
 	case errors.Is(err, fs.ErrNotExist):
 		if err := im.store.Add(records.Record{Version: rec.Version, OrgID: rec.OrgID, PhotoID: rec.PhotoID, CopyID: rec.CopyID, Copy: rec.Copy}); err != nil {
-			return false, notKept(err)
+			return false, notKept("record", err)
 		}
 		return true, nil
 	case err != nil:
@@ -536,7 +537,7 @@ func (im *importer) keepExportLabel(path string, l records.Label, other string) 
 		im.note("%s: copy %s is kept for %s, and stays so. The label %s was not used.", path, l.CopyID, kept, text)
 	case !beside:
 		if err := im.store.AddLabel(l); err != nil {
-			return notKept(err)
+			return notKept("label", err)
 		}
 		im.labels++
 	}

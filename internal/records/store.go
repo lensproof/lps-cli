@@ -261,13 +261,32 @@ func (s Store) Prepare() error {
 	return os.Remove(f.Name())
 }
 
-// keep writes v as JSON unless the file is already there, which then stays as it is.
-func (s Store) keep(v any, parts ...string) error {
-	data, err := json.Marshal(v)
-	if err != nil {
-		return err
+// jsonFile is a file of a photo's folder, with what it is to hold.
+type jsonFile struct {
+	name string
+	v    any
+}
+
+// keep writes each file as JSON, in order, unless it is already there, which then stays as it is.
+// All are sized first: when ReadFile would refuse one of them, nothing is written and no folder
+// is made. A file that cannot be read back stops every command that lists the records.
+func (s Store) keep(photoID string, files ...jsonFile) error {
+	data := make([][]byte, len(files))
+	for i, f := range files {
+		var err error
+		if data[i], err = json.Marshal(f.v); err != nil {
+			return err
+		}
+		if len(data[i]) > maxRecordFile {
+			return fmt.Errorf("%s would be too large to be a record", f.name)
+		}
 	}
-	return s.keepBytes(data, parts...)
+	for i, f := range files {
+		if err := s.keepBytes(data[i], photoID, f.name); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s Store) keepBytes(data []byte, parts ...string) error {
@@ -306,20 +325,20 @@ func (s Store) Add(r Record) error {
 			return err
 		}
 	}
+	var files []jsonFile
 	if r.Photo != "" || r.Index != "" {
 		if r.Photo == "" || r.Index == "" || r.KeyID == "" || r.Suite == "" {
 			return errors.New("a photo's record needs its index, picture, key id and suite")
 		}
 		photo := r
 		photo.CopyID, photo.Copy = "", ""
-		if err := s.keep(photo, r.PhotoID, photoFile+".json"); err != nil {
-			return err
-		}
+		files = append(files, jsonFile{photoFile + ".json", photo})
 	}
-	if r.Copy == "" {
-		return nil
+	if r.Copy != "" {
+		copied := Record{Version: r.Version, OrgID: r.OrgID, PhotoID: r.PhotoID, CopyID: r.CopyID, Copy: r.Copy}
+		files = append(files, jsonFile{r.CopyID + ".json", copied})
 	}
-	return s.keep(Record{Version: r.Version, OrgID: r.OrgID, PhotoID: r.PhotoID, CopyID: r.CopyID, Copy: r.Copy}, r.PhotoID, r.CopyID+".json")
+	return s.keep(r.PhotoID, files...)
 }
 
 // AddLabel keeps a sealed label.
@@ -327,7 +346,7 @@ func (s Store) AddLabel(l Label) error {
 	if err := ids(l.PhotoID, l.CopyID); err != nil {
 		return err
 	}
-	return s.keep(l, l.PhotoID, l.CopyID+".label")
+	return s.keep(l.PhotoID, jsonFile{l.CopyID + ".label", l})
 }
 
 // AddPlain keeps a trace record unsealed.
@@ -341,10 +360,8 @@ func (s Store) AddPlain(t Trace) error {
 		return err
 	}
 	photo := PlainPhoto{Version, t.PhotoID, t.Key, t.Picture, t.FingerprintModel, t.Fingerprint}
-	if err := s.keep(photo, t.PhotoID, photoFile+".plain.json"); err != nil {
-		return err
-	}
-	return s.keep(PlainCopy{Version, t.PhotoID, copyID, t.Name}, t.PhotoID, copyID+".plain.json")
+	return s.keep(t.PhotoID, jsonFile{photoFile + ".plain.json", photo},
+		jsonFile{copyID + ".plain.json", PlainCopy{Version, t.PhotoID, copyID, t.Name}})
 }
 
 // AddPlainLabel keeps a label, and the copy's details when there are any, unsealed, next to a
@@ -357,7 +374,7 @@ func (s Store) AddPlainLabel(photoID, copyID, label string, details *Details) er
 	if details != nil {
 		l.Version = detailedVersion
 	}
-	return s.keep(l, photoID, copyID+".plain.label")
+	return s.keep(photoID, jsonFile{copyID + ".plain.label", l})
 }
 
 // SetIndex records that the file with this SHA-256 has records under this photoId. One photo key
