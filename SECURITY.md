@@ -46,6 +46,10 @@
   of it is sealed to your records key. With `--plain-record` none of it is sealed, and the files
   are readable by your user only. The folder's `index` and `locks` have the SHA-256 of each photo
   as a name, unsealed, so someone who has a photo can see that it has records here.
+- One file for each records key that `lps records rotate` replaced, in the records folder's `replaced`
+  folder. Its name is the id of the old key and it holds the id of the new one, unsealed. A key id is
+  a hash of the public key and opens nothing. Rotating back to a key removes its file.
+  `lps records delete` does not.
 - Your records key, a private key in the file that you named in `lps records key new`. It is not
   encrypted. lps writes it with mode 0600, never sends it and never replaces it. Anyone who has it
   can open your sealed records.

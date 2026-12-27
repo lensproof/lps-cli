@@ -2,6 +2,7 @@ package records
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -51,7 +52,12 @@ func (s Store) Rotate(ctx context.Context, from, to *Key) (done Rotation, err er
 		return done, err
 	}
 	// Records go to this key from here on, also when an earlier rotation replaced it.
-	if err := os.Remove(s.replacedNote(to.ID())); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	note := s.replacedNote(to.ID())
+	err = os.Remove(note)
+	if err == nil {
+		err = syncDir(filepath.Dir(note))
+	}
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return done, err
 	}
 	for _, photo := range photos {
@@ -70,7 +76,7 @@ func (s Store) Rotate(ctx context.Context, from, to *Key) (done Rotation, err er
 	if len(done.Skipped) > 0 || done.Photos+done.Labels+done.Already == 0 {
 		return done, nil
 	}
-	note := s.replacedNote(from.ID())
+	note = s.replacedNote(from.ID())
 	if err := mkdirPrivate(filepath.Dir(note)); err != nil {
 		return done, err
 	}
@@ -83,18 +89,27 @@ const replacedDir = "replaced"
 
 func (s Store) replacedNote(keyID string) string { return filepath.Join(s.Dir, replacedDir, keyID) }
 
-// ReplacedBy is the id of the key that Rotate moved every record of keyID to, or "" when keyID was
-// not replaced. A record sealed to a replaced key would be left behind on it. The caller holds the
-// store or shares it.
+// ReplacedBy is the id of the key that the records of keyID are on now, after one rotation or more,
+// or "" when keyID was not replaced. A record sealed to a replaced key would be left behind on it.
+// The caller holds the store or shares it.
 func (s Store) ReplacedBy(keyID string) (string, error) {
 	if err := s.private(replacedDir); err != nil {
 		return "", err
 	}
-	data, err := ReadFile(s.replacedNote(keyID))
-	if errors.Is(err, fs.ErrNotExist) {
-		return "", nil
+	by := ""
+	for seen := map[string]bool{keyID: true}; ; seen[by] = true {
+		note := s.replacedNote(cmp.Or(by, keyID))
+		data, err := ReadFile(note)
+		if errors.Is(err, fs.ErrNotExist) {
+			return by, nil
+		} else if err != nil {
+			return "", err
+		}
+		// Rotate leaves no circle, but a damaged folder can have one.
+		if by = string(data); !keyIDPattern.MatchString(by) || seen[by] {
+			return "", fmt.Errorf("%s is damaged", note)
+		}
 	}
-	return string(data), err
 }
 
 // rotatePhoto does one photo's folder, and counts into done.

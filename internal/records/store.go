@@ -110,6 +110,7 @@ const (
 var (
 	idPattern     = regexp.MustCompile(`^[0-9a-f]{32}$`)
 	digestPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	keyIDPattern  = regexp.MustCompile(`^[0-9a-f]{16}$`)
 )
 
 // IsID says whether s has the form of a photoId or a copyId. Nothing else becomes a path.

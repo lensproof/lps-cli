@@ -407,7 +407,7 @@ func refuseReplaced(store records.Store, key *records.Key) *failure {
 	case err != nil:
 		return storeFailure(err)
 	case by != "":
-		return fail(exitRefused, "records_key_replaced", fmt.Sprintf("lps records rotate moved the records here from this key, key id %s, to key id %.64q. Nothing was sent.", key.ID(), by)).
+		return fail(exitRefused, "records_key_replaced", fmt.Sprintf("lps records rotate moved the records here from this key, key id %s, to key id %s. Nothing was sent.", key.ID(), by)).
 			hint("Set " + recordsKeyEnv + " to the new key file, or pass it with --key-file.")
 	}
 	return nil
