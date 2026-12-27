@@ -19,12 +19,14 @@ import (
 	"maps"
 	"mime/multipart"
 	"net/textproto"
+	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/lensproof/lps-cli/internal/api"
 	"github.com/lensproof/lps-cli/internal/formats"
@@ -86,30 +88,33 @@ func (t *tracedPhoto) holds(copyID string) bool {
 }
 
 // holder is the record that shows a copy, and who the copy is for when a label here can be
-// read: one of its own records with its label, or else the first. labelled is every record
-// here with a label for this copy id, whatever its photo id and whether it opens.
-func (t *tracedCopy) holder(key *records.Key, labelled []records.Entry) (records.Entry, string) {
+// read: one of its own records with its label, or else the first. The details are the ones kept
+// beside that label. labelled is every record here with a label for this copy id, whatever its
+// photo id and whether it opens.
+func (t *tracedCopy) holder(key *records.Key, labelled []records.Entry) (records.Entry, string, *records.Details) {
 	for _, e := range t.kept {
-		if label := labelOf(e, key); label != "" {
-			return e, label
+		if label, details := labelOf(e, key); label != "" {
+			return e, label, details
 		}
 	}
 	for _, e := range labelled {
-		if label := labelOf(e, key); label != "" {
-			return t.kept[0], label
+		if label, details := labelOf(e, key); label != "" {
+			return t.kept[0], label, details
 		}
 	}
-	return t.kept[0], ""
+	return t.kept[0], "", nil
 }
 
-func labelOf(e records.Entry, key *records.Key) string {
+func labelOf(e records.Entry, key *records.Key) (string, *records.Details) {
 	if e.Label != nil && key != nil {
 		label, err := key.OpenLabel(*e.Label)
 		if err == nil {
-			return label
+			// Details that do not open are left out: the label still says who the copy is for.
+			details, _ := key.OpenDetails(*e.Label)
+			return label, details
 		}
 	}
-	return e.PlainLabel
+	return e.PlainLabel, e.PlainDetails
 }
 
 // keptPhotos is what a picture can be compared with.
@@ -666,7 +671,7 @@ func (c *cmd) traceResult(input string, key *records.Key, kept *keptPhotos, foun
 	if found.copy == nil {
 		fmt.Fprintf(&out, "%s: no marked copy was found in this picture.\n", said.headline)
 	} else {
-		e, label := found.copy.holder(key, kept.labelled[found.copy.kept[0].CopyID])
+		e, label, details := found.copy.holder(key, kept.labelled[found.copy.kept[0].CopyID])
 		result["photoId"], result["copyId"], result[said.nameField] = e.PhotoID, e.CopyID, found.copy.name
 		fmt.Fprintf(&out, "%s: copy %s of photo %s\n", said.headline, e.CopyID, e.PhotoID)
 		if label != "" {
@@ -674,6 +679,18 @@ func (c *cmd) traceResult(input string, key *records.Key, kept *keptPhotos, foun
 			fmt.Fprintf(&out, "For: %s\n", api.Printable(label))
 		} else {
 			fmt.Fprintf(&out, "Name: %s\n", found.copy.name)
+		}
+		if details != nil {
+			// Only whether a file is there: the signed copy is never opened.
+			_, err := os.Stat(details.CopyPath)
+			result["photoName"], result["madeAt"] = details.PhotoName, details.Made.UTC().Format(time.RFC3339)
+			result["copyPath"], result["copyPathFound"] = details.CopyPath, err == nil
+			gone := ""
+			if err != nil {
+				gone = " (not there now)"
+			}
+			fmt.Fprintf(&out, "Photo: %s\nMade: %s\nSigned copy: %s%s\n", api.Printable(details.PhotoName),
+				details.Made.Local().Format(time.DateOnly), api.Printable(details.CopyPath), gone)
 		}
 	}
 	p := c.errp

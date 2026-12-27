@@ -55,6 +55,8 @@ type tracer struct {
 	// marks, when set, answers each trace request in turn in place of matched and lead.
 	marks []string
 	asked int
+	// copied is the answer to POST /v1/copies.
+	copied reply
 }
 
 func formOf(t *testing.T, r got) map[string][][]byte {
@@ -95,6 +97,8 @@ func answered(v any) reply {
 
 func (tr *tracer) answer(r got) reply {
 	switch r.path {
+	case "/v1/copies":
+		return tr.copied
 	case "/v1/fingerprints":
 		var prints []map[string]any
 		for _, f := range tr.regions {
