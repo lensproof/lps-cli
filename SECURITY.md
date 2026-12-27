@@ -38,10 +38,10 @@
 - Trace records of the marked copies, until you delete them, in the lps folder of your user data
   folder (`LPS_RECORDS_DIR` overrides it). A record holds a small picture of the photo, its
   fingerprint, and the secret key and name that trace its copies. Beside each record are who the
-  copy is for, the photo's file name, the copy's absolute path and the time. All of it is sealed
-  to your records key. With `--plain-record` none of it is sealed, and the files are readable by
-  your user only. The folder's `index` and `locks` have the SHA-256 of each photo as a name,
-  unsealed, so someone who has a photo can see that it has records here.
+  copy is for, the photo's file name, the copy's absolute path, its manifest ID and the time. All
+  of it is sealed to your records key. With `--plain-record` none of it is sealed, and the files
+  are readable by your user only. The folder's `index` and `locks` have the SHA-256 of each photo
+  as a name, unsealed, so someone who has a photo can see that it has records here.
 - Your records key, a private key in the file that you named in `lps records key new`. It is not
   encrypted. lps writes it with mode 0600, never sends it and never replaces it. Anyone who has it
   can open your sealed records.
@@ -63,8 +63,8 @@ formed and, when it is sealed, that it opens with your records key. It cannot kn
 
 - The sender decides who a copy is said to be for. With a wrong name on a copy of your own, and its
   records gone from here, `lps copy` can miss that the copy was made and bill it again.
-- The photo name, the time and the path beside a label come from the sender too. `lps trace` shows
-  them, and looks whether there is a file at that path. It does not open it.
+- The photo name, the time, the path and the manifest ID beside a label come from the sender too.
+  `lps trace` shows them, and looks whether there is a file at that path. It does not open it.
 - Someone who has your public records key can seal a label for a copy that has none.
 - Imported records are compared in every later `lps trace`, and can push your own out of the five
   that are compared.

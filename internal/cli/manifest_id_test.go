@@ -86,8 +86,10 @@ func TestCopyKeepsTheSignedCopysManifestID(t *testing.T) {
 		if code := h.run(append([]string{"copy", photo, "--for", "Sam"}, form...)...); code != exitOK {
 			t.Fatal(code, h.stderr.String())
 		}
-		if said := h.stdout.String() + h.stderr.String(); strings.Contains(said, "urn:") || strings.Contains(strings.ToLower(said), "manifest id") {
-			t.Errorf("%v: the text of lps copy changed: %s", form, said)
+		// The text names the ID only to say that it is kept unsealed.
+		said := h.stdout.String() + h.stderr.String()
+		if strings.Contains(said, "urn:") || strings.Contains(said, "its manifest ID and the time are kept unsealed") != (form != nil) {
+			t.Errorf("%v: the text of lps copy: %s", form, said)
 		}
 	}
 }

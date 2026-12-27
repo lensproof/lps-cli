@@ -281,7 +281,7 @@ func runCopy(ctx context.Context, c *cmd, args []string) (map[string]any, *failu
 	fmt.Fprintf(&msg, "%sWrote %s, copy %s of photo %s. Its trace record is in %s.\n", p.mark("✓", p.ok), api.Printable(final), copyID, photoID, api.Printable(filepath.Join(dir, photoID)))
 	switch kept {
 	case "plain":
-		c.say(&msg, result, "The record, the label, the photo's file name, the copy's path and the time are kept unsealed, in files only you can read.")
+		c.say(&msg, result, "The record, the label, the photo's file name, the copy's path, its manifest ID and the time are kept unsealed, in files only you can read.")
 	case "local":
 		why := "The record is sealed under a local id, not under your organization: it traces on this computer. To save it with Lens Proof, run lps records save --org <your organization id>, which seals it for your organization as it saves it."
 		if !answer.hasRecord {
