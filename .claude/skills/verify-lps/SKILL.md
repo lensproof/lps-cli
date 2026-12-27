@@ -76,6 +76,8 @@ everything in `$VERIFY_DIR` except `evidence/`, and prints where that is. Run it
 - `lps login` is not driven, because it writes to the keychain of the person at the computer.
 - `lps records rotate`, `import`, `save` and `delete` are not mapped. `cmd/lps/rotate_e2e_test.go` and
   `cmd/lps/import_e2e_test.go` drive the first two through the built binary.
+- `LPS_STATE_DIR` is set for every run, so the move of the journal from its old folder does not happen here. The tests of
+  that are in `internal/journal/takeover_test.go` and `internal/cli/state_dir_test.go`.
 - A day cannot pass here. The tests of old keys are in `internal/cli/retry_age_test.go`.
 
 When the commands change, bring this up to date with `/pstack:maintain-verification-skill`.
