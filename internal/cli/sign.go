@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -110,6 +111,9 @@ func runSign(ctx context.Context, c *cmd, args []string) (map[string]any, *failu
 	// journal key that may have been billed.
 	reused, exposed := false, idemKey != ""
 	callerKey := idemKey != ""
+	// keyTaken is when this run got the key, read before the journal is, and exposedAt the first
+	// send of it that may have been admitted, which only the journal knows.
+	keyTaken := c.env.Now()
 	var exposedAt time.Time
 	if idemKey == "" {
 		var err error
@@ -142,7 +146,7 @@ func runSign(ctx context.Context, c *cmd, args []string) (map[string]any, *failu
 		header["X-Lens-AI-Oversight"] = aiOversight
 	}
 	stateless := " If the next run cannot see this run's state folder (" + stateEnv + "), add --idempotency-key " + idemKey + "; that keeps the rerun free for an approved organization only."
-	res, f := c.sendBilled(ctx, *client, j, id, api.Request{Method: "POST", Path: "/v1/sign", Body: data, Header: header}, exposed, exposedAt, callerKey, stateless)
+	res, f := c.sendBilled(ctx, *client, j, id, api.Request{Method: "POST", Path: "/v1/sign", Body: data, Header: header}, exposed, cmp.Or(exposedAt, keyTaken), callerKey, stateless)
 	// With --new-key, the same command again is a new signature, so the rerun has to drop it.
 	again := rerunHint
 	if newKey {
@@ -254,6 +258,19 @@ func validIdempotencyKey(s string) bool {
 	return true
 }
 
+// staleRunHint is for a run that stops with a key it got too long ago, of which it saw no send
+// admitted.
+const staleRunHint = "Run the same command again. lps then reads this file's Idempotency-Key anew, and sends it only if that cannot bill the file twice."
+
+// forgottenKeyHint is for a key that may have been billed so long ago that the API may bill it
+// as new.
+func forgottenKeyHint(callerKey bool) string {
+	if callerKey {
+		return "This --idempotency-key may have been billed 23 hours ago or more. The API keeps a key for 24 hours and then bills it as new, also when you run this command again, so lps stopped. Run lps usage to see what was billed. To send the file anyway, pass --new-key in place of --idempotency-key. That is billed."
+	}
+	return "This Idempotency-Key may have been billed 23 hours ago or more. The API keeps a key for 24 hours and then bills it as new, so lps stopped. Run lps usage to see what was billed. To send the file anyway, add --new-key. That is billed."
+}
+
 const dropNewKeyHint = "Run the same command again without --new-key. It then sends the same Idempotency-Key; with --new-key it would be a new, billed signature."
 
 // rerunHint is what to do after an answer that may have been billed was lost.
@@ -341,9 +358,9 @@ func warningText(word string) string {
 }
 
 // sendBilled sends one request that may be billed, under the Idempotency-Key in its header, which
-// the journal holds as id. exposed says an earlier send of that key may have been billed, since
-// is when the first one was, if the journal knows, and stateless is added to the hint of a failure
-// that a rerun can still get back for free.
+// the journal holds as id. exposed says an earlier send of that key may have been billed. since is
+// when the first one was, or else when this run got the key. stateless is added to the hint of a
+// failure that a rerun can still get back for free.
 func (c *cmd) sendBilled(ctx context.Context, client api.Client, j *journal.Journal, id string, req api.Request, exposed bool, since time.Time, callerKey bool, stateless string) (*api.Response, *failure) {
 	idemKey := req.Header["Idempotency-Key"]
 	workspace := ""
@@ -388,13 +405,10 @@ func (c *cmd) sendBilled(ctx context.Context, client api.Client, j *journal.Jour
 			return nil, f
 		}
 	}
-	// The API keeps a key for a day, and then bills it as new. Without an earlier send to count
-	// from, count from this run's first. Round(0) makes the age wall time, because the monotonic
-	// clock stops while the computer sleeps.
-	if since.IsZero() {
-		since = c.env.Now().Round(0)
-	}
-	tooOld := func() bool { return exposed && c.env.Now().Sub(since) >= journal.ReuseWindow }
+	// The API keeps a key for a day, and then bills it as new, so a key this old is not sent
+	// even when nothing here saw it admitted: another run on the same file may have sent it.
+	// Round(0) makes the age wall time, because Go's monotonic clock stops while a computer sleeps.
+	tooOld := func() bool { return c.env.Now().Round(0).Sub(since) >= journal.ReuseWindow }
 	// exposed also remembers that some attempt in this run may have been billed. Only the
 	// last attempt's error comes back, and a refusal there must not erase an earlier attempt.
 	client.MayRetry = func(ctx context.Context, e *api.Error) bool {
@@ -431,14 +445,13 @@ func (c *cmd) sendBilled(ctx context.Context, client api.Client, j *journal.Jour
 			if j != nil {
 				j.MarkStarter(id, idemKey)
 			}
-		case failure.exit == exitTryLater && tooOld():
-			failure.exit, failure.RetryAfter = exitNeedsNewKey, nil
-			failure.Hint = "This Idempotency-Key was first sent more than 23 hours ago and may have been billed. The API keeps a key for 24 hours and then bills it as new, so lps did not send it again. Run lps usage to see what was billed. To send the file anyway, add --new-key. That is billed."
-			if callerKey {
-				failure.Hint = "This --idempotency-key was first sent more than 23 hours ago and may have been billed. The API keeps a key for 24 hours and then bills it as new, also when you run this command again. Run lps usage to see what was billed. To send the file anyway, pass --new-key in place of --idempotency-key. That is billed."
-			}
-		case failure.exit == exitTryLater:
+		case failure.exit == exitTryLater && !tooOld():
 			failure.Hint += stateless
+		case failure.exit == exitTryLater && exposed:
+			failure.exit, failure.RetryAfter = exitNeedsNewKey, nil
+			failure.Hint = forgottenKeyHint(callerKey)
+		case failure.exit == exitTryLater:
+			failure.Hint = staleRunHint
 		}
 		addLimits(c.extra, apiErr.Header)
 		return nil, failure
