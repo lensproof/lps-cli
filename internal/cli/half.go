@@ -21,6 +21,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/lensproof/lps-cli/internal/records"
 )
@@ -31,6 +32,9 @@ const (
 	// samePixelDiff is the most that the color channels of one picture differ on average, of 255,
 	// when the API writes it again with other bytes.
 	samePixelDiff = 4
+	// maxCompared is the most halves that one copy's picture is compared with pixel by pixel. More
+	// than one is rare, and someone else's file can hold thousands.
+	maxCompared = 4
 )
 
 // isLocal says whether org is not an organization's id: "local", or the text that a half is kept
@@ -58,10 +62,13 @@ func orgTexts(org string, picture []byte) iter.Seq[string] {
 // id. A second half of a key is kept under such an id, and who its copies are for counts as much.
 // A folder that cannot be read is passed over, so that a damaged record of another photo stops
 // no copy. checkKept still reads the ids that the new copy could join.
-func keptApart(store records.Store, photoKey []byte, encoded string) (ids []string, err error) {
+//
+// all also has the ids under an organization's id. Who their copies are for counts too, and a new
+// copy does not join them, because the organization can be a sender's.
+func keptApart(store records.Store, photoKey []byte, encoded string) (ids, all []string, err error) {
 	folders, err := os.ReadDir(store.Dir)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, folder := range folders {
 		entries, err := store.Photo(folder.Name())
@@ -70,15 +77,29 @@ func keptApart(store records.Store, photoKey []byte, encoded string) (ids []stri
 		}
 		for _, e := range entries {
 			if e.Sealed {
-				if org := cmp.Or(e.Record.OrgID, e.Photo.OrgID); isLocal(org) && records.PhotoID(photoKey, org) == e.PhotoID {
-					ids = append(ids, e.PhotoID)
+				if org := cmp.Or(e.Record.OrgID, e.Photo.OrgID); records.PhotoID(photoKey, org) == e.PhotoID {
+					all = append(all, e.PhotoID)
+					if isLocal(org) {
+						ids = append(ids, e.PhotoID)
+					}
 				}
 			} else if p, err := store.PlainPhotoOf(e.PhotoID); err == nil && p.Key == encoded {
-				ids = append(ids, e.PhotoID)
+				ids, all = append(ids, e.PhotoID), append(all, e.PhotoID)
 			}
 		}
 	}
-	return ids, nil
+	return ids, all, nil
+}
+
+// holdPhotos keeps two runs from choosing one photo id for two halves. It goes on after 10
+// seconds, because a run that was suspended may hold the lock and this copy can be billed already.
+func holdPhotos(ctx context.Context, store records.Store) (unlock func()) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if unlock, err := store.HoldPhotos(ctx); err == nil {
+		return unlock
+	}
+	return func() {}
 }
 
 // traceHalf is the half that a trace record holds.
@@ -90,23 +111,43 @@ func traceHalf(t records.Trace) photoPrint {
 	return half
 }
 
-// joins says whether a copy whose half is own goes with the half kept at e. It does when the two
-// are one. It also does when the kept one does not open, so that reading the copy back refuses it
-// instead of putting the copy elsewhere.
-func joins(ctx context.Context, store records.Store, key *records.Key, e records.Entry, own photoPrint) (bool, error) {
-	_, kept, err := openPrint(store, key, e)
+// joiner looks for the kept half that a copy goes with.
+type joiner struct {
+	store    records.Store
+	key      *records.Key
+	own      photoPrint // of the copy
+	compared int        // how many kept pictures were compared with own pixel by pixel
+}
+
+// joins says whether the copy goes with the half kept at e. It does when the two are one. It also
+// does when the kept one does not open, so that reading the copy back refuses it instead of
+// putting the copy elsewhere. After maxCompared pictures only one with the same bytes joins, and
+// the copy is kept apart otherwise.
+func (j *joiner) joins(ctx context.Context, e records.Entry) (bool, error) {
+	_, kept, err := openPrint(j.store, j.key, e)
 	if err != nil {
 		return true, nil
 	}
-	return sameHalf(ctx, kept, own)
+	if alike(kept, j.own) && !bytes.Equal(kept.picture, j.own.picture) {
+		if j.compared++; j.compared > maxCompared {
+			return false, nil
+		}
+	}
+	return sameHalf(ctx, kept, j.own)
+}
+
+// alike says whether a and b have the fingerprint of one picture.
+func alike(a, b photoPrint) bool {
+	if a.model != b.model || len(a.numbers) != len(b.numbers) {
+		return false
+	}
+	c, ok := cosine(a.numbers, b.numbers)
+	return ok && c >= samePrint
 }
 
 // sameHalf says whether a and b are one half. Its error is that ctx ended.
 func sameHalf(ctx context.Context, a, b photoPrint) (bool, error) {
-	if a.model != b.model || len(a.numbers) != len(b.numbers) {
-		return false, nil
-	}
-	if c, ok := cosine(a.numbers, b.numbers); !ok || c < samePrint {
+	if !alike(a, b) {
 		return false, nil
 	}
 	if bytes.Equal(a.picture, b.picture) {

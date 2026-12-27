@@ -343,8 +343,9 @@ again first.
 `record_does_not_open` means that the key is wrong or the record was changed.
 `record_unreadable` means that the file is not a record, or a part of it is missing.
 `lps records import` also gives it for a record whose picture `lps trace` could not send. The picture
-has to be a whole color or gray JPEG of at most 1,000,000 bytes and at most 4 scans. Its long side
-has to be from 256 to 2,048 pixels, and its short side at least 8.
+has to be a whole color or gray JPEG of at most 1,000,000 bytes and at most 4 scans, without Exif,
+XMP or a color profile. Its long side has to be from 256 to 2,048 pixels, and its short side at
+least 8. An export with more than 500,000 copies and labels is read up to there.
 
 From `lps records import`, `skipped` names each file that was left out, with its code and the reason,
 and the rest were kept. It lists at most 100 things, and `skippedCount` counts them all. It takes a

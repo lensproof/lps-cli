@@ -116,7 +116,17 @@ func TestCopyReadsItsRecordBackBeforeTheCopy(t *testing.T) {
 	elsewhere.PhotoID = records.PhotoID(key, "org_another")
 	data, _ := json.Marshal(elsewhere)
 	edited := h.file("edited.jpg", append(append([]byte{}, jpeg...), 'x'))
-	h.expect(exitInternal, "record_write_failed", edited, "--for", "Kim", "--key-file", other, "--photo-key-from", h.file("elsewhere.json", data))
+	args := []string{edited, "--for", "Kim", "--key-file", other, "--photo-key-from", h.file("elsewhere.json", data)}
+	// The first copy's label may be this one, so nothing is sent while it is there.
+	h.expect(exitRefused, "record_other_key", args...)
+	if n := len(h.api.requests()); n != 1 {
+		t.Fatalf("%d requests, want the first copy's only", n)
+	}
+	labels, _ := filepath.Glob(filepath.Join(h.store.Dir, "*", "*.label"))
+	for _, l := range labels {
+		os.Remove(l)
+	}
+	h.expect(exitInternal, "record_write_failed", args...)
 	if len(h.outputs()) != 1 {
 		t.Fatal("a copy went out whose record does not open")
 	}

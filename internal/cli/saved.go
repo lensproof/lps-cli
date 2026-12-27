@@ -351,6 +351,12 @@ func (c *cmd) recordsSave(ctx context.Context, rf recordsFlags, store records.St
 		if err != nil {
 			return nil, storeFailure(err)
 		}
+		for _, e := range entries {
+			// One id can hold an unsealed photo that was made here and a sealed one that was not.
+			if !e.Sealed {
+				delete(madeHere, e.PhotoID)
+			}
+		}
 		for _, u := range planned {
 			row := savedRow{PhotoID: u.copies[0].PhotoID, LocalPhotoID: u.localID}
 			// Before the first request for the photo. When ctx ends, the send below says so and

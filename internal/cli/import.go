@@ -81,6 +81,10 @@ type importer struct {
 // millions of them.
 const maxListed = 100
 
+// maxHeld is the most copies and labels held of one export, so that a file of junk cannot fill
+// memory. A test makes it small.
+var maxHeld = 500_000
+
 // maxQuoted is the most of one piece of text from a file that a message quotes. Every id and
 // suite that lps writes fits in it.
 const maxQuoted = 64
@@ -199,9 +203,9 @@ func (im *importer) answer(stopped *failure) (map[string]any, *failure) {
 	}
 	switch {
 	case im.noCopy == 1:
-		c.note("Kept 1 photo for which the file had no copy. lps trace compares it with every picture it is given.")
+		c.note("Kept 1 photo for which the file had no copy. lps trace compares it once a copy of it is here.")
 	case im.noCopy > 1:
-		c.note(fmt.Sprintf("Kept %d photos for which the file had no copy. lps trace compares them with every picture it is given.", im.noCopy))
+		c.note(fmt.Sprintf("Kept %d photos for which the file had no copy. lps trace compares each once a copy of it is here.", im.noCopy))
 	}
 	if im.traced {
 		c.note("The trace record files that were imported still hold the secret records unsealed. Keep them somewhere safe, or delete them.")
@@ -304,8 +308,11 @@ const (
 // usablePicture decodes a reference picture that lps trace can send, and ok is false for any
 // other. One that it cannot send would make every trace that compares it fail.
 func usablePicture(data []byte) (m image.Image, ok bool) {
-	// FF DA starts a scan. Inside a scan's data an FF byte is never followed by DA.
-	if len(data) > maxPictureBytes || bytes.Count(data, []byte{0xFF, 0xDA}) > maxScans {
+	// FF DA starts a scan. FF E1 and FF E2 start the parts that say to show the picture turned or
+	// in other colors, which the API follows and never writes. Inside a scan's data an FF byte is
+	// followed by none of these.
+	if len(data) > maxPictureBytes || bytes.Count(data, []byte{0xFF, 0xDA}) > maxScans ||
+		bytes.Contains(data, []byte{0xFF, 0xE1}) || bytes.Contains(data, []byte{0xFF, 0xE2}) {
 		return nil, false
 	}
 	size, err := stdjpeg.DecodeConfig(bytes.NewReader(data))
@@ -315,9 +322,12 @@ func usablePicture(data []byte) (m image.Image, ok bool) {
 	if long := max(size.Width, size.Height); min(size.Width, size.Height) < minShortSide || long < minLongSide || long > maxLongSide {
 		return nil, false
 	}
-	m, err = stdjpeg.Decode(bytes.NewReader(data))
+	m, err = decodePicture(bytes.NewReader(data))
 	return m, err == nil
 }
+
+// decodePicture is the JPEG decoder. A test counts what goes through it.
+var decodePicture = stdjpeg.Decode
 
 func (im *importer) trace(ctx context.Context, path string, data []byte) *failure {
 	t, err := traceRecord(data)
@@ -362,7 +372,7 @@ func (im *importer) trace(ctx context.Context, path string, data []byte) *failur
 		// this key and half is kept under it already.
 		claimed := false
 		if there, err := im.store.PlainPhotoOf(t.PhotoID); err == nil && there.Key == t.Key {
-			if claimed, err = joins(ctx, im.store, nil, records.Entry{PhotoID: t.PhotoID}, traceHalf(t)); err != nil {
+			if claimed, err = (&joiner{store: im.store, own: traceHalf(t)}).joins(ctx, records.Entry{PhotoID: t.PhotoID}); err != nil {
 				return importStopped(ctx)
 			}
 		}
@@ -485,6 +495,19 @@ func (im *importer) alreadyHere(path string, t records.Trace, mine []records.Ent
 	im.copies = append(im.copies, importedCopy{PhotoID: at.PhotoID, CopyID: at.CopyID, Label: kept, File: path, unread: labelled && kept == ""})
 }
 
+// stoppable is a reader that ends with ctx.
+type stoppable struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (s stoppable) Read(p []byte) (int, error) {
+	if err := s.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return s.r.Read(p)
+}
+
 // export reads a file of lps records export. Its photos are kept as they are read, then its
 // copies, and then their labels, so that no label is kept without its record.
 func (im *importer) export(ctx context.Context, path string, r io.Reader) *failure {
@@ -507,7 +530,8 @@ func (im *importer) export(ctx context.Context, path string, r io.Reader) *failu
 	}
 	// A copy or a label of the wrong form is skipped as it is read and not held, so that a file of
 	// millions of them takes no memory.
-	err := records.ReadExport(r, func(rec records.Record) error {
+	errTooMany := fmt.Errorf("it holds more than %d copies and labels, and the rest was not read", maxHeld)
+	err := records.ReadExport(stoppable{ctx, r}, func(rec records.Record) error {
 		isPhoto := rec.Photo != "" || rec.Index != ""
 		if isPhoto {
 			kept, f := im.keepPhoto(ctx, rec)
@@ -529,6 +553,8 @@ func (im *importer) export(ctx context.Context, path string, r io.Reader) *failu
 		case isPhoto && rec.Copy == "" && rec.CopyID == "":
 		case rec.Version != records.Version || rec.OrgID == "" || !records.IsID(rec.PhotoID) || !records.IsID(rec.CopyID):
 			skipCopy(rec, unreadable(errNotAsWritten))
+		case len(copies)+len(labels) >= maxHeld:
+			return errTooMany
 		default:
 			copies = append(copies, rec)
 		}
@@ -536,6 +562,8 @@ func (im *importer) export(ctx context.Context, path string, r io.Reader) *failu
 	}, func(l records.Label) error {
 		if !records.IsID(l.PhotoID) || !records.IsID(l.CopyID) {
 			skipLabel(l, unreadable(errNotAsWritten))
+		} else if len(copies)+len(labels) >= maxHeld {
+			return errTooMany
 		} else {
 			labels = append(labels, l)
 		}
@@ -640,6 +668,10 @@ func (im *importer) keepPhoto(ctx context.Context, rec records.Record) (kept boo
 	}
 	if !index.Usable() {
 		return false, fail(exitRefused, "record_unreadable", "Its fingerprint is not as the API writes it, so it was not imported.")
+	}
+	defer holdPhotos(ctx, im.store)()
+	if ctx.Err() != nil {
+		return false, nil
 	}
 	there, err := im.store.SealedOf(rec.PhotoID, "")
 	switch {

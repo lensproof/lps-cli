@@ -38,6 +38,7 @@ const maxLabel = 64 << 10
 
 type photoRef struct {
 	ids []string // every id this file's records may be kept under
+	all []string // these, and every other id here of the photo key, to look for labels
 	key string
 	// onDisk says the key was found in records kept for this file.
 	onDisk bool
@@ -163,10 +164,10 @@ func runCopy(ctx context.Context, c *cmd, args []string) (map[string]any, *failu
 	if key != nil {
 		which.Key = key
 	}
-	id, unlockCopies, err := j.FindCopy(ctx, which, func(copyID string) bool { return isLabelled(store, ref.ids, copyID) }, cf.newCopy)
+	id, unlockCopies, err := j.FindCopy(ctx, which, func(copyID string) bool { return isLabelled(store, ref.all, copyID) }, cf.newCopy)
 	defer unlockCopies()
 	if !cf.newCopy && !j.MaybeSent(id) {
-		if f := hasLabel(store, key, ref.ids, cf.label); f != nil {
+		if f := hasLabel(store, key, ref.all, cf.label); f != nil {
 			return nil, f
 		}
 	}
@@ -362,14 +363,18 @@ func findPhotoKey(store records.Store, key *records.Key, digest, from string) (r
 		given = hexenc.EncodeToString(sum[:])
 	}
 	if raw, err := base64.StdEncoding.DecodeString(ref.key); err == nil && ref.key != "" {
-		aside, err := keptApart(store, raw, ref.key)
+		aside, all, err := keptApart(store, raw, ref.key)
 		if err != nil {
 			return ref, "", storeFailure(err)
 		}
 		ref.ids = append(append(ref.ids, records.PhotoID(raw, localOrg)), aside...)
+		ref.all = all
 	}
 	slices.Sort(ref.ids)
 	ref.ids = slices.Compact(ref.ids)
+	ref.all = append(ref.all, ref.ids...)
+	slices.Sort(ref.all)
+	ref.all = slices.Compact(ref.all)
 	return ref, given, checkKept(store, key, ref)
 }
 
@@ -448,7 +453,11 @@ func hasLabel(store records.Store, key *records.Key, ids []string, label string)
 		}
 		for _, e := range entries {
 			text := e.PlainLabel
-			if e.Label != nil && key != nil {
+			if e.Label != nil && key == nil {
+				return fail(exitUsage, "no_records_key", "A copy of this photo is kept here sealed, and it may be for the same person. Reading that needs your records key. Nothing was sent.").
+					hint("Leave out --plain-record and set " + recordsKeyEnv + ". To make a copy without this check, add --new-copy. That is billed.")
+			}
+			if e.Label != nil {
 				opened, err := key.OpenLabel(*e.Label)
 				// A label that does not open may be this one, so nothing is sent. One sealed to
 				// another key is what a rotation that stopped half way leaves.
@@ -597,6 +606,8 @@ func keepTrace(ctx context.Context, store records.Store, key *records.Key, ref p
 		return "", "", err
 	}
 	own := traceHalf(a.trace)
+	half := joiner{store: store, key: key, own: own}
+	defer holdPhotos(ctx, store)()
 	if key == nil {
 		// A photo's file that is there stays, so it has to be of this key: before a copy is
 		// written beside it, and once it has been.
@@ -627,7 +638,7 @@ func keepTrace(ctx context.Context, store records.Store, key *records.Key, ref p
 				return "", "", otherKey(id)
 			}
 			if err == nil {
-				same, err := joins(ctx, store, nil, records.Entry{PhotoID: id}, own)
+				same, err := half.joins(ctx, records.Entry{PhotoID: id})
 				if err != nil {
 					return "", "", err
 				}
@@ -663,7 +674,7 @@ func keepTrace(ctx context.Context, store records.Store, key *records.Key, ref p
 		if i < 0 || records.PhotoID(photoKey, entries[i].Photo.OrgID) != id {
 			continue
 		}
-		same, err := joins(ctx, store, key, entries[i], own)
+		same, err := half.joins(ctx, entries[i])
 		if err != nil {
 			return "", "", err
 		}
@@ -695,7 +706,7 @@ func keepTrace(ctx context.Context, store records.Store, key *records.Key, ref p
 				if err != nil {
 					return "", "", err
 				}
-				if have, err = joins(ctx, store, key, there, own); err != nil {
+				if have, err = half.joins(ctx, there); err != nil {
 					return "", "", err
 				}
 			}
