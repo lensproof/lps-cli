@@ -137,6 +137,10 @@ A pass holds for the modeled steps and bounds. It does not replace the Go tests.
   a damaged entry.
 - An old lps that takes a key after the move cannot see the state folder, so it can bill a file again.
   `mutant-limit-old-lps-after-move` shows it. The release notes of v0.7.0 say to update every lps on a computer.
+- lps v0.7.0 is not in the model. It reads an entry that has `Others`, but drops them when it writes that entry, so a file
+  can be billed again.
+- `Records` waits for the lock. `Journal.update` waits ten seconds. After that it writes an outcome that says "may be billed"
+  without the lock, and leaves out a refusal.
 - The computer is assumed not to sleep for a day in the milliseconds between the last look at the old folder and the
   key. `mutant-limit-sleep-during-move` shows what happens if it does while an old lps writes.
 - A power cut can bring back an entry that was moved. If the old lps then sends it and is refused, its entry is the
