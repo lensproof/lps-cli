@@ -6,6 +6,7 @@ package cli
 //   - After an update lps does not find the entry of a send that was lost, and is billed again.
 //   - The entries cannot be moved, and lps sends anyway, or says to do what is billed again.
 //   - lps waits for another run longer than --timeout.
+//   - The --timeout runs out before anything is sent, and the file counts as sent.
 //   - LPS_STATE_DIR is set, and lps still touches the default folders.
 
 import (
@@ -120,5 +121,43 @@ func TestSignDoesNotWaitLongerThanTheTimeoutForAnotherRun(t *testing.T) {
 	time.AfterFunc(5*time.Second, func() { lock.Close() })
 	if code := h.run("sign", photo, "--json", "--timeout", "200ms"); code != exitTryLater || errCode(h.json()) != "photo_busy" || len(a.requests()) != before || time.Since(start) > 4*time.Second {
 		t.Fatalf("exit %d after %v %v, %d requests", code, time.Since(start), h.json(), len(a.requests())-before)
+	}
+}
+
+// Nothing is sent once the --timeout has run out, so nothing may count as sent. A starter workspace
+// would be asked for --new-key without need.
+func TestATimeoutBeforeTheKeyIsTakenIsNotASend(t *testing.T) {
+	for name, tc := range map[string]struct {
+		timeout string
+		held    bool
+	}{
+		"while another run holds the lock": {"200ms", true},
+		"with the lock free":               {"1ns", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newAPI(t, reply{body: signedJPEG})
+			h := newHarness(t, a)
+			dir := t.TempDir()
+			h.vars["LPS_STATE_DIR"] = dir
+			photo := h.file("a.jpg", jpeg)
+			if tc.held {
+				lock, err := os.OpenFile(filepath.Join(dir, "copies.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer lock.Close()
+				if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+					t.Fatal(err)
+				}
+				time.AfterFunc(3*time.Second, func() { lock.Close() })
+			}
+			start := time.Now()
+			if code := h.run("sign", photo, "--json", "--timeout", tc.timeout); code != exitTryLater || errCode(h.json()) != "photo_busy" || len(a.requests()) != 0 || time.Since(start) > 2*time.Second {
+				t.Errorf("exit %d after %v %v, %d requests", code, time.Since(start), h.json(), len(a.requests()))
+			}
+			if made, _ := filepath.Glob(filepath.Join(dir, "*.json")); len(made) != 0 {
+				t.Errorf("counts as sent: %v", made)
+			}
+		})
 	}
 }
