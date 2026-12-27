@@ -119,10 +119,15 @@ It takes two kinds of file and tells them apart by what they hold, not by their 
   do not apply to it.
 
 It sends nothing, needs no API key and is not billed. It never changes the files you give it, and it
-never reads a `.pem` file. A copy that is here already stays as it is, and gets the label when it has
+never reads a file named `.pem`. A copy that is here already stays as it is, and gets the label when it has
 none. The label of a copy that is kept unsealed is unsealed too, also with a records key. A file or a
 record that it cannot use is named and skipped, the rest are kept, and it exits `5`. Running the same
 command again is safe.
+
+Import records only from someone you trust. The sender decides who a copy is said to be for, and
+someone with your public records key can seal a label for a copy that has none. Imported records are
+compared in every later `lps trace` and can push your own out of the five that are compared.
+`lps records save` also saves the sealed ones you imported.
 
 What each command sends, and what is billed:
 

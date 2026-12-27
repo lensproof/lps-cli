@@ -48,7 +48,24 @@
 - A signed copy keeps the input's permission bits, minus what your umask removes.
 - The files you ask for, such as a report from `lps trace --report` or an export of the records.
   A report is not sealed and names who the copy is for.
+- A file named `.tmp-` and some digits, when lps was killed while it was writing. It can be in the
+  records folder or a folder inside it, or in the folder of the file that `lps records open`,
+  `seal`, `export` or `key new` was writing. It can hold an unsealed record or a private key, and
+  only your user can read it. You can delete it. A killed `lps sign`, `lps copy` or
+  `lps trace --report` can leave a `.lps-` file ending in `.tmp` beside its output, which you can
+  delete too.
 - Nothing else. The CLI sends no telemetry and checks for no updates.
+
+## Records you import
+
+Import records only from someone you trust. `lps records import` checks that a record is well
+formed and, when it is sealed, that it opens with your records key. It cannot know who made it.
+
+- The sender decides who a copy is said to be for.
+- Someone who has your public records key can seal a label for a copy that has none.
+- Imported records are compared in every later `lps trace`, and can push your own out of the five
+  that are compared.
+- `lps records save` also saves the sealed records that you imported.
 
 ## Network
 

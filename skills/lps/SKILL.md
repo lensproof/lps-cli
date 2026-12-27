@@ -38,7 +38,12 @@ the exit code and `error.code`, never on `error.message`.
   was skipped. That includes a `record_write_failed` from this command, which is not billed.
   `skipped` lists at most 100 things, and `skippedCount` counts them all.
   `--for <label>` names who the copies of trace records are for. Pass the paths, and do not open
-  the files: a trace record is a secret. It needs a records key, as `lps copy` does.
+  the files: a trace record is a secret. It needs a records key, as `lps copy` does. It does not
+  read a file named `.pem`. Import only records from someone the person trusts, and ask when you do
+  not know who sent a file. The sender decides who a copy is said to be for, and someone with the
+  public records key can seal a label for a copy that has none. Imported records are compared in
+  every later trace and can push the person's own out of the five that are compared, and
+  `lps records save` also saves the sealed ones.
 - `lps records list --json` lists the copies made on this computer. Offline, unless you add
   `--remote`, which lists the saved photos.
 - `lps records save --json` saves the sealed records with Lens Proof. Not billed. `photos` lists

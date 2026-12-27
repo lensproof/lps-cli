@@ -311,12 +311,17 @@ records, Lens Proof included, so back it up. No key file is ever replaced.
 
 import takes a trace record, as the console saves it and lps records open writes it, or a file of
 lps records export, and it tells them apart by what they hold. It sends nothing, needs no API key,
-and nothing is billed. It never changes or deletes a file, and it never reads a .pem file. A trace
-record is sealed to your records key, or kept unsealed with --plain-record. An export needs your
-records key, and takes neither --for nor --plain-record. A copy that is here already stays as it
-is, and gets the label when it has none. The label of a copy that is kept unsealed is unsealed too,
-also with a records key. What import cannot use it names and skips, keeps the rest, and exits 5.
-A trace record file still holds its secrets unsealed, so keep it safe or delete it.
+and nothing is billed. It never changes or deletes a file, and it never reads a file named .pem.
+A trace record is sealed to your records key, or kept unsealed with --plain-record. An export needs
+your records key, and takes neither --for nor --plain-record. A copy that is here already stays as
+it is, and gets the label when it has none. The label of a copy that is kept unsealed is unsealed
+too, also with a records key. What import cannot use it names and skips, keeps the rest, and exits
+5. A trace record file still holds its secrets unsealed, so keep it safe or delete it.
+
+Import records only from someone you trust. The sender decides who a copy is said to be for, and
+someone with your public records key can seal a label for a copy that has none. Imported records
+are compared in every later trace and can push your own out of the five that are compared. lps
+records save also saves the sealed ones you imported.
 
 rotate sends nothing. It replaces each sealed photo record and label here, one at a time, and only
 once the new file opens with the new key. It exits 0 only when all of them do. A label moves with
