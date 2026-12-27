@@ -351,3 +351,65 @@ func TestAnExportIsHeldOnlyUpToALimit(t *testing.T) {
 		t.Errorf("%v", m)
 	}
 }
+
+// A record can have the photo key and the name of one's own copy and another picture. When it was
+// imported first, one's own is still kept, or lps trace never finds that copy.
+func TestAnImportedCopyDoesNotKeepOutTheSameCopyWithItsOwnPicture(t *testing.T) {
+	for _, flags := range [][]string{nil, {"--plain-record"}} {
+		h := newTraceHarness(t)
+		mine := ownShot()
+		own := h.trace(mine, testOrg)
+		crafted := mine
+		crafted.picture, crafted.print = scene(9), toward(0)
+		other := h.trace(crafted, testOrg)
+		bad := own
+		bad.Picture, bad.Fingerprint = other.Picture, other.Fingerprint
+
+		h.imports(exitOK, "", append(flags, "--for", "Eve", h.recordFile("bad.json", bad))...)
+		file := h.recordFile("own.json", own)
+		m := h.imports(exitOK, "", append(flags, "--for", "Dana", file)...)
+		if tally(t, m) != [4]int{1, 0, 0, 0} || !strings.Contains(notices(m), "The label Dana was not used") {
+			t.Errorf("%v: %v", flags, m)
+		}
+		h.finds(mine, own)
+		// Now that both are here, neither is kept again.
+		for _, again := range []string{file, h.recordFile("bad.json", bad)} {
+			if m := h.imports(exitOK, "", append(flags, again)...); tally(t, m) != [4]int{0, 1, 0, 0} {
+				t.Errorf("%v again: %v", flags, m)
+			}
+		}
+		if n := len(h.entries()); n != 2 {
+			t.Errorf("%v: %d copies are kept, want 2", flags, n)
+		}
+	}
+}
+
+// Few entries can be as large as many: a record or a label can hold megabytes.
+func TestAnExportIsHeldOnlyUpToASize(t *testing.T) {
+	defer func(was int) { maxHeldBytes = was }(maxHeldBytes)
+	maxHeldBytes = 5_000
+	h := newTraceHarness(t)
+	r, err := h.key.Seal(testOrg, h.trace(ownShot(), testOrg), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	big := strings.Repeat("A", 3_000)
+	records3 := []records.Record{r, r, r}
+	for i := range records3 {
+		records3[i].Copy = big
+	}
+	orgs := []records.Record{r, r, r}
+	for i := range orgs {
+		orgs[i].OrgID = big
+	}
+	label := records.Label{PhotoID: r.PhotoID, CopyID: r.CopyID, Label: big}
+	for what, export := range map[string]records.Export{
+		"copies":        exportOf(records3...),
+		"organizations": exportOf(orgs...),
+		"labels":        {Version: 1, Records: []records.Record{}, Labels: []records.Label{label, label, label}},
+	} {
+		if code := h.run("records", "import", "--json", h.recordFile("big.json", export)); code != exitRefused || !strings.Contains(h.stdout.String(), "the rest was not read") {
+			t.Errorf("%s: exit %d %.600s", what, code, h.stdout.String())
+		}
+	}
+}

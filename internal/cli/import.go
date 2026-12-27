@@ -85,6 +85,9 @@ const maxListed = 100
 // memory. A test makes it small.
 var maxHeld = 500_000
 
+// maxHeldBytes is the most text in them. A whole half million of what lps writes fits in it.
+var maxHeldBytes = 512 << 20
+
 // maxQuoted is the most of one piece of text from a file that a message quotes. Every id and
 // suite that lps writes fits in it.
 const maxQuoted = 64
@@ -362,9 +365,25 @@ func (im *importer) trace(ctx context.Context, path string, data []byte) *failur
 		}
 	}
 	label := cmp.Or(im.label, personInName(path))
-	if len(mine) > 0 {
+	// The same copy can be kept here with another picture, from a record that someone made up. This
+	// one is then kept beside it, and who the copy is for stays as it is.
+	half, isHere := joiner{store: im.store, key: im.key, own: traceHalf(t)}, false
+	for _, e := range mine {
+		if isHere, err = half.joins(ctx, e); isHere || err != nil {
+			break
+		}
+	}
+	switch {
+	case err != nil:
+		return importStopped(ctx)
+	case isHere:
 		im.alreadyHere(path, t, mine, label)
 		return nil
+	}
+	keptFor := ""
+	for _, e := range mine {
+		text, _ := labelOf(e, im.key)
+		keptFor = cmp.Or(keptFor, text)
 	}
 
 	if im.key == nil {
@@ -389,7 +408,13 @@ func (im *importer) trace(ctx context.Context, path string, data []byte) *failur
 		return nil
 	}
 	row := importedCopy{PhotoID: photoID, CopyID: copyID, File: path}
-	if label != "" {
+	switch {
+	case keptFor != "":
+		row.Label = keptFor
+		if label != "" && label != keptFor {
+			im.notUsed(path, copyID, keptFor, label)
+		}
+	case label != "":
 		err := keepLabel(im.store, im.key, photoID, copyID, label, nil)
 		if err == nil {
 			row.Label, err = im.countLabel(path, im.key, photoID, copyID, label)
@@ -530,7 +555,19 @@ func (im *importer) export(ctx context.Context, path string, r io.Reader) *failu
 	}
 	// A copy or a label of the wrong form is skipped as it is read and not held, so that a file of
 	// millions of them takes no memory.
-	errTooMany := fmt.Errorf("it holds more than %d copies and labels, and the rest was not read", maxHeld)
+	held := 0 // bytes of text in copies and labels
+	hold := func(texts ...string) error {
+		for _, text := range texts {
+			held += len(text)
+		}
+		switch {
+		case len(copies)+len(labels) >= maxHeld:
+			return fmt.Errorf("it holds more than %d copies and labels, and the rest was not read", maxHeld)
+		case held > maxHeldBytes:
+			return errors.New("its copies and labels are larger than any that lps writes, and the rest was not read")
+		}
+		return nil
+	}
 	err := records.ReadExport(stoppable{ctx, r}, func(rec records.Record) error {
 		isPhoto := rec.Photo != "" || rec.Index != ""
 		if isPhoto {
@@ -553,17 +590,20 @@ func (im *importer) export(ctx context.Context, path string, r io.Reader) *failu
 		case isPhoto && rec.Copy == "" && rec.CopyID == "":
 		case rec.Version != records.Version || rec.OrgID == "" || !records.IsID(rec.PhotoID) || !records.IsID(rec.CopyID):
 			skipCopy(rec, unreadable(errNotAsWritten))
-		case len(copies)+len(labels) >= maxHeld:
-			return errTooMany
 		default:
+			// Only what keepCopy needs, and not the photo's part.
+			rec = records.Record{Version: rec.Version, OrgID: rec.OrgID, PhotoID: rec.PhotoID, CopyID: rec.CopyID, Copy: rec.Copy}
+			if err := hold(rec.OrgID, rec.PhotoID, rec.CopyID, rec.Copy); err != nil {
+				return err
+			}
 			copies = append(copies, rec)
 		}
 		return ctx.Err()
 	}, func(l records.Label) error {
 		if !records.IsID(l.PhotoID) || !records.IsID(l.CopyID) {
 			skipLabel(l, unreadable(errNotAsWritten))
-		} else if len(copies)+len(labels) >= maxHeld {
-			return errTooMany
+		} else if err := hold(l.PhotoID, l.CopyID, l.KeyID, l.Suite, l.Label, l.Details); err != nil {
+			return err
 		} else {
 			labels = append(labels, l)
 		}
@@ -732,7 +772,7 @@ func (im *importer) keepCopy(rec records.Record, photoKeys map[string][]byte, fa
 	}
 	switch there, err := im.store.SealedOf(rec.PhotoID, rec.CopyID); {
 	case errors.Is(err, fs.ErrNotExist):
-		if err := im.store.Add(records.Record{Version: rec.Version, OrgID: rec.OrgID, PhotoID: rec.PhotoID, CopyID: rec.CopyID, Copy: rec.Copy}); err != nil {
+		if err := im.store.Add(rec); err != nil {
 			return false, notKept("record", err)
 		}
 		return true, nil
