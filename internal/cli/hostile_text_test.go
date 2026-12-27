@@ -1,13 +1,16 @@
 package cli
 
 import (
+	"encoding/json"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 )
 
 // Server text and file names are untrusted. Human output must not carry a terminal control
 // sequence (OSC 52 writes the clipboard, CSI clears the screen), a C1 control, or a bidi
-// override from any of them. JSON escapes them, so it may keep the value.
+// override from any of them. JSON may keep the value, and carries each of them as an escape.
 const hostile = "\x1b]52;c;ZXZpbA==\x07\x1b[2J\u202e\u009bX"
 
 func assertTerminalSafe(t *testing.T, name, out string) {
@@ -125,4 +128,59 @@ func hex(r rune) string {
 		s = string(d[r&15]) + s
 	}
 	return s
+}
+
+// The JSON encoder escapes only the C0 controls and two line separators by itself.
+func TestJSONCarriesEveryTerminalControlAsAnEscape(t *testing.T) {
+	controls := []rune{0x061c, 0x200e, 0x200f, 0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2066, 0x2067, 0x2068, 0x2069}
+	for r := rune(0x80); r <= 0x9f; r++ {
+		controls = append(controls, r)
+	}
+	// The text around them stays as it is.
+	const plain = "é 中 \U0001F600 \u00a0 \u200d"
+	text := plain + string(controls) + `\u009b`
+	body, err := json.Marshal(map[string]any{"orgId": "org_01TEST", "status": "approved", "warnings": []string{text}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHarness(t, newAPI(t, reply{body: body}))
+	// A server's text in an answer, and a file name in a failure.
+	for _, c := range []struct {
+		args []string
+		exit int
+	}{{[]string{"usage", "--json"}, 0}, {[]string{"validate", text + ".jpg", "--json"}, exitRefused}} {
+		h.stdout.Reset()
+		if code := h.run(c.args...); code != c.exit {
+			t.Fatalf("%s: exit %d: %s", c.args[0], code, h.stdout.String())
+		}
+		out := h.stdout.String()
+		for _, r := range controls {
+			if strings.ContainsRune(out, r) {
+				t.Errorf("%s: %U is raw", c.args[0], r)
+			}
+		}
+		if !strings.Contains(out, plain) {
+			t.Errorf("%s: other text changed: %s", c.args[0], out)
+		}
+		var m any
+		if err := json.Unmarshal([]byte(out), &m); err != nil {
+			t.Fatal(err)
+		}
+		if !holds(m, text) {
+			t.Errorf("%s: a parser does not read the value back: %s", c.args[0], out)
+		}
+	}
+}
+
+// holds says whether any string in the parsed JSON v contains text.
+func holds(v any, text string) bool {
+	switch v := v.(type) {
+	case string:
+		return strings.Contains(v, text)
+	case []any:
+		return slices.ContainsFunc(v, func(item any) bool { return holds(item, text) })
+	case map[string]any:
+		return slices.ContainsFunc(slices.Collect(maps.Values(v)), func(item any) bool { return holds(item, text) })
+	}
+	return false
 }

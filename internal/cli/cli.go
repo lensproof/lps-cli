@@ -34,6 +34,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/lensproof/lps-cli/internal/api"
 	"github.com/lensproof/lps-cli/internal/formats"
@@ -405,10 +406,21 @@ func (c *cmd) phaseLabel(phase string) string {
 	return "Checking usage"
 }
 
+// terminalControls are the C1 controls and the bidi controls, which a terminal obeys and the JSON
+// encoder writes as they are.
+var terminalControls = regexp.MustCompile(`[\x{80}-\x{9f}\x{61c}\x{200e}\x{200f}\x{202a}-\x{202e}\x{2066}-\x{2069}]`)
+
+// writeJSON writes v as JSON, with each of terminalControls as an escape. A parser reads the same
+// text back.
 func writeJSON(w io.Writer, v any) {
-	enc := json.NewEncoder(w)
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
 	enc.SetEscapeHTML(false)
 	enc.Encode(v)
+	w.Write(terminalControls.ReplaceAllFunc(b.Bytes(), func(control []byte) []byte {
+		r, _ := utf8.DecodeRune(control)
+		return fmt.Appendf(nil, `\u%04x`, r)
+	}))
 }
 
 // redactor replaces the API key wherever it appears, including a key that arrives split
