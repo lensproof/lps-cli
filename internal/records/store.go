@@ -415,6 +415,31 @@ func (s Store) Lookup(digest string) ([]string, error) {
 	return found, nil
 }
 
+// MadeHere is the photoIds that lps copy kept a copy under on this computer. Import adds none.
+func (s Store) MadeHere() (map[string]bool, error) {
+	if err := s.private(indexDir); err != nil {
+		return nil, err
+	}
+	files, err := os.ReadDir(filepath.Join(s.Dir, indexDir))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	made := map[string]bool{}
+	for _, f := range files {
+		if !digestPattern.MatchString(f.Name()) {
+			continue
+		}
+		photos, err := s.Lookup(f.Name())
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range photos {
+			made[id] = true
+		}
+	}
+	return made, nil
+}
+
 // Lock waits until no other run holds the file with this SHA-256, and calls waiting once if it
 // has to. The system drops the lock when the process ends, so a killed run leaves none behind.
 func (s Store) Lock(ctx context.Context, digest string, waiting func()) (unlock func(), err error) {

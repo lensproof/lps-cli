@@ -36,6 +36,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -555,7 +556,7 @@ func TestSaveDoesNotSendTwoHalvesUnderOnePhoto(t *testing.T) {
 			}
 			message, hint := failureOf(m)
 			if !strings.Contains(message, own.PhotoID) || !strings.Contains(message, bad.PhotoID) ||
-				!strings.Contains(hint, "not the picture of this photo") || !strings.Contains(hint, "`lps records delete <photoId>`") ||
+				!strings.Contains(hint, "may not be the picture of this photo") || !strings.Contains(hint, "`lps records delete <photoId>`") ||
 				!strings.Contains(hint, "If both are your own, delete neither") {
 				t.Errorf("message %q, hint %q", message, hint)
 			}
@@ -583,6 +584,50 @@ func TestSaveDoesNotSendTwoHalvesUnderOnePhoto(t *testing.T) {
 				t.Errorf("saved %d copies", len(got))
 			}
 		})
+	}
+
+	// A file that was changed between two copies leaves two halves that are both one's own. They
+	// are saved as before import was there: together, under the first picture.
+	for what, orgs := range map[string][2]string{
+		"both one's own, local":                    {"local", asideOrg},
+		"both one's own, one for the organization": {testOrg, "local"},
+	} {
+		for _, indexed := range []string{"both", "both, and the second is listed first", "the first", "the second"} {
+			t.Run(what+", made here: "+indexed, func(t *testing.T) {
+				h := newSavedHarness(t)
+				mine := ownShot()
+				for (records.PhotoID(mine.key, orgs[0]) > records.PhotoID(mine.key, orgs[1])) != strings.HasSuffix(indexed, "listed first") {
+					mine = ownShot()
+				}
+				changed := mine
+				changed.picture = scene(7)
+				firstName, first := h.sealed(mine, orgs[0], "")
+				secondName, second := h.sealed(changed, orgs[1], "")
+				for i, r := range []records.Record{first, second} {
+					if strings.HasPrefix(indexed, "both") || indexed == []string{"the first", "the second"}[i] {
+						if err := h.store.SetIndex(strings.Repeat(strconv.Itoa(i), 64), r.PhotoID); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				target := records.PhotoID(mine.key, testOrg)
+				if !strings.HasPrefix(indexed, "both") {
+					h.do(exitRefused, "photo_key_conflict", "records", "save", "--org", testOrg)
+					if n := h.sentFor(target); n != 0 {
+						t.Errorf("sent %d records", n)
+					}
+					return
+				}
+				h.do(exitOK, "", "records", "save", "--org", testOrg)
+				if got := h.opened(target); !slices.Equal(got, sorted(firstName, secondName)) {
+					t.Errorf("saved %d copies", len(got))
+				}
+				_, saved := h.cab.find(target)
+				if _, picture, err := h.key.OpenPhoto(saved.photo); err != nil || !bytes.Equal(picture, mine.picture) {
+					t.Errorf("the first picture was not the one saved (%v)", err)
+				}
+			})
+		}
 	}
 
 	t.Run("one picture written again with other bytes is saved as one", func(t *testing.T) {

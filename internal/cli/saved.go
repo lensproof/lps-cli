@@ -97,10 +97,12 @@ type upload struct {
 	from    []records.Entry // one of each photo here whose copies go under this id
 }
 
-// oneHalf says whether every photo here whose copies u holds has the half of the first, whose
-// part of the photo u sends. Its error is why one of them does not open, or that ctx ended.
-func (u *upload) oneHalf(ctx context.Context, store records.Store, key *records.Key) (bool, error) {
-	if len(u.from) < 2 {
+// together says whether the copies u holds may be saved under one photo. They may when lps copy
+// made each photo here that they come from, as after a change to the photo's file, or when each
+// has the half of the first, whose part of the photo u sends. A photo that was imported can have
+// a half that is not the photo's. The error is why one does not open, or that ctx ended.
+func (u *upload) together(ctx context.Context, store records.Store, key *records.Key, madeHere map[string]bool) (bool, error) {
+	if !slices.ContainsFunc(u.from, func(e records.Entry) bool { return !madeHere[e.PhotoID] }) || len(u.from) < 2 {
 		return true, nil
 	}
 	_, first, err := openPrint(store, key, u.from[0])
@@ -156,6 +158,9 @@ func uploads(entries []records.Entry, locals []openedLocal, key *records.Key, or
 		if u == nil {
 			u = &upload{localID: from.PhotoID, photo: photo}
 			byID[copied.PhotoID], out = u, append(out, u)
+		} else if sealedLocally(u.from[0]) && from.Record.OrgID == localOrg && u.from[0].Record.OrgID != localOrg {
+			// The half under "local" was kept first, and the other one beside it.
+			u.localID, u.photo = from.PhotoID, photo
 		}
 		if !slices.ContainsFunc(u.from, func(e records.Entry) bool { return e.PhotoID == from.PhotoID }) {
 			u.from = append(u.from, from)
@@ -342,11 +347,15 @@ func (c *cmd) recordsSave(ctx context.Context, rf recordsFlags, store records.St
 				return nil, f
 			}
 		}
+		madeHere, err := store.MadeHere()
+		if err != nil {
+			return nil, storeFailure(err)
+		}
 		for _, u := range planned {
 			row := savedRow{PhotoID: u.copies[0].PhotoID, LocalPhotoID: u.localID}
 			// Before the first request for the photo. When ctx ends, the send below says so and
 			// sends nothing.
-			switch same, err := u.oneHalf(ctx, store, key); {
+			switch same, err := u.together(ctx, store, key, madeHere); {
 			case ctx.Err() != nil:
 			case err != nil:
 				notOpened, why = notOpened+len(u.copies), err
@@ -358,7 +367,7 @@ func (c *cmd) recordsSave(ctx context.Context, rf recordsFlags, store records.St
 					skipped = append(skipped, skippedRow{row.PhotoID, e.PhotoID, "photo_key_conflict"})
 				}
 				mixed = fail(exitRefused, "photo_key_conflict", fmt.Sprintf("Photo %s was not saved: photos %s here are kept with different pictures or fingerprints.", row.PhotoID, strings.Join(here, " and "))).
-					hint("One of them is not the picture of this photo, unless you changed your own file between two copies. `lps records delete <photoId>` removes the wrong one here, and `lps records list` shows who each has copies for. Then run lps records save again. If both are your own, delete neither: both trace on this computer, and the photo is not saved.")
+					hint("lps copy did not make all of them here, and one may not be the picture of this photo. `lps records delete <photoId>` removes the wrong one here, and `lps records list` shows who each has copies for. Then run lps records save again. If both are your own, delete neither: both trace on this computer, and the photo is not saved.")
 				continue
 			}
 			sentOrg, f := c.sendUpload(ctx, client, u, &row)

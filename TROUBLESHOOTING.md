@@ -259,9 +259,9 @@ The records do not agree on this photo. Nothing was sent.
   fingerprint. One of the two is not the picture of this photo, so neither the photo in the file nor
   its copies were imported. `lps records delete <photoId>` removes all its records here. Then import
   your own file again.
-- From `lps records save`, records here of one photo have different pictures or fingerprints, so
-  nothing was sent for it. Unless you changed your own file between two copies, one of them is not
-  the picture of this photo. `lps records delete <photoId>` removes the wrong one here, and then save
+- From `lps records save`, records here of one photo have different pictures or fingerprints, and
+  `lps copy` did not make all of them on this computer. One may not be the picture of this photo, so
+  nothing was sent for it. `lps records delete <photoId>` removes the wrong one here, and then save
   works. If both are your own, delete neither. Both trace on this computer, and the photo is not saved.
 
 After a delete, lps no longer knows which file the photo was, also when you import its records again.
