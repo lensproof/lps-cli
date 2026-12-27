@@ -68,16 +68,23 @@ type importer struct {
 
 	kept, here, labels int
 	copies             []importedCopy
-	skipped            []importSkip
+	skipped            []importSkip // the first maxListed of them
+	skippedCount       int
 	first              *failure // why the first thing was skipped
 	traced             bool     // a trace record was imported, whose file holds its secrets unsealed
 }
+
+// maxListed is the most skipped things an answer names. A file can hold millions.
+const maxListed = 100
 
 func (im *importer) skip(path string, f *failure) {
 	if im.first == nil {
 		im.first = f
 	}
-	im.skipped = append(im.skipped, importSkip{api.Printable(path), f.Code, api.Printable(f.Message)})
+	im.skippedCount++
+	if len(im.skipped) < maxListed {
+		im.skipped = append(im.skipped, importSkip{api.Printable(path), f.Code, api.Printable(f.Message)})
+	}
 }
 
 // note says something about one file, with its name and the labels made safe to show.
@@ -158,6 +165,9 @@ func (im *importer) answer(stopped *failure) (map[string]any, *failure) {
 		for _, s := range im.skipped {
 			c.note(fmt.Sprintf("Skipped %s: %s: %s", s.File, s.Code, s.Message))
 		}
+		if more := im.skippedCount - len(im.skipped); more > 0 {
+			c.note(fmt.Sprintf("Skipped %d more, not listed.", more))
+		}
 	}
 	if im.traced {
 		c.note("The trace record files that were imported still hold the secret records unsealed. Keep them somewhere safe, or delete them.")
@@ -175,14 +185,14 @@ func (im *importer) answer(stopped *failure) (map[string]any, *failure) {
 		row.Label, row.File = api.Printable(row.Label), api.Printable(row.File)
 	}
 	result := map[string]any{"action": "import", "copiesKept": im.kept, "alreadyHere": im.here, "labelsKept": im.labels,
-		"copies": im.copies, "skipped": im.skipped}
+		"copies": im.copies, "skipped": im.skipped, "skippedCount": im.skippedCount}
 
 	ended := stopped
-	if ended == nil && len(im.skipped) > 0 {
+	if ended == nil && im.skippedCount > 0 {
 		f := *im.first
 		f.exit = exitRefused
 		f.Message = "Not everything was imported. " + im.skipped[0].File + ": " + im.skipped[0].Message
-		if more := len(im.skipped) - 1; more > 0 {
+		if more := im.skippedCount - 1; more > 0 {
 			f.Message += fmt.Sprintf(" And %d more.", more)
 		}
 		f.Hint = cmp.Or(f.Hint, "Fix what was skipped, then run the same command again.")
@@ -423,20 +433,41 @@ func (im *importer) export(ctx context.Context, path string, r io.Reader) *failu
 	var copies []records.Record
 	var labels []records.Label
 	failed := map[string]*failure{} // why a photo, by its id, or a copy, by both ids, was not kept
+	skipCopy := func(rec records.Record, f *failure) {
+		if records.IsID(rec.PhotoID) && records.IsID(rec.CopyID) {
+			failed[rec.PhotoID+"/"+rec.CopyID] = f
+		}
+		im.skip(path, about(f, "copy "+rec.CopyID+" of photo "+rec.PhotoID))
+	}
+	skipLabel := func(l records.Label, f *failure) {
+		im.skip(path, about(f, "the label of copy "+l.CopyID+" of photo "+l.PhotoID))
+	}
+	// A copy or a label of the wrong form is skipped as it is read and not held, so that a file of
+	// millions of them takes no memory.
 	err := records.ReadExport(r, func(rec records.Record) error {
 		isPhoto := rec.Photo != "" || rec.Index != ""
 		if isPhoto {
 			if f := im.keepPhoto(rec); f != nil {
-				failed[rec.PhotoID] = f
+				if records.IsID(rec.PhotoID) {
+					failed[rec.PhotoID] = f
+				}
 				im.skip(path, about(f, "photo "+rec.PhotoID))
 			}
 		}
-		if !isPhoto || rec.Copy != "" || rec.CopyID != "" {
+		switch {
+		case isPhoto && rec.Copy == "" && rec.CopyID == "":
+		case rec.Version != records.Version || rec.OrgID == "" || !records.IsID(rec.PhotoID) || !records.IsID(rec.CopyID):
+			skipCopy(rec, unreadable(errNotAsWritten))
+		default:
 			copies = append(copies, rec)
 		}
 		return ctx.Err()
 	}, func(l records.Label) error {
-		labels = append(labels, l)
+		if !records.IsID(l.PhotoID) || !records.IsID(l.CopyID) {
+			skipLabel(l, unreadable(errNotAsWritten))
+		} else {
+			labels = append(labels, l)
+		}
 		return ctx.Err()
 	})
 	if f := importStopped(ctx); f != nil {
@@ -454,8 +485,7 @@ func (im *importer) export(ctx context.Context, path string, r io.Reader) *failu
 		}
 		kept, f := im.keepCopy(rec, photoKeys, failed)
 		if f != nil {
-			failed[rec.PhotoID+"/"+rec.CopyID] = f
-			im.skip(path, about(f, "copy "+rec.CopyID+" of photo "+rec.PhotoID))
+			skipCopy(rec, f)
 			continue
 		}
 		if kept {
@@ -477,7 +507,7 @@ func (im *importer) export(ctx context.Context, path string, r io.Reader) *failu
 			continue // its copy is named already
 		}
 		if f := im.keepExportLabel(path, l, here[l.CopyID]); f != nil {
-			im.skip(path, about(f, "the label of copy "+l.CopyID+" of photo "+l.PhotoID))
+			skipLabel(l, f)
 		}
 	}
 	for i := first; i < len(im.copies); i++ {
@@ -540,9 +570,6 @@ func (im *importer) keepPhoto(rec records.Record) *failure {
 // keepCopy keeps one copy of an export, once it opens with the key of the photo's part that is
 // here. kept is false for a copy that is here already.
 func (im *importer) keepCopy(rec records.Record, photoKeys map[string][]byte, failed map[string]*failure) (kept bool, f *failure) {
-	if rec.Version != records.Version || rec.OrgID == "" || !records.IsID(rec.PhotoID) || !records.IsID(rec.CopyID) {
-		return false, unreadable(errNotAsWritten)
-	}
 	photoKey, opened := photoKeys[rec.PhotoID]
 	if !opened {
 		photo, err := im.store.SealedOf(rec.PhotoID, "")
@@ -586,9 +613,6 @@ func (im *importer) keepCopy(rec records.Record, photoKeys map[string][]byte, fa
 // keepExportLabel keeps one label of an export as it is, beside its copy. One that is here stays.
 // other is who the copy was for here before this file's labels, in any form, or "".
 func (im *importer) keepExportLabel(path string, l records.Label, other string) *failure {
-	if !records.IsID(l.PhotoID) || !records.IsID(l.CopyID) {
-		return unreadable(errNotAsWritten)
-	}
 	switch _, err := im.store.SealedOf(l.PhotoID, l.CopyID); {
 	case errors.Is(err, fs.ErrNotExist):
 		return unreadable(errors.New("the copy it is for is neither in the file nor on this computer"))

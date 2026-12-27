@@ -1118,6 +1118,75 @@ func TestImportSkipsWhatAnExportHoldsThatItCannotUse(t *testing.T) {
 	})
 }
 
+// A file can hold millions of records that are wrong in form. They are dropped as they are read,
+// and the answer lists at most 100 of the things skipped, and counts them all.
+func TestImportListsAtMostAHundredOfWhatItSkipped(t *testing.T) {
+	a := newShot(1, toward(0.9))
+	t.Run("the list is short, and the count is whole", func(t *testing.T) {
+		h := newTraceHarness(t)
+		export, _ := h.exportOf(h.key, a)
+		for range 150 {
+			export.Records = append(export.Records, records.Record{})
+			export.Labels = append(export.Labels, records.Label{})
+		}
+		args := []string{h.recordFile("export.json", export), h.file("notes.txt", []byte("not a record"))}
+		m := h.imports(exitRefused, "record_unreadable", args...)
+		if tally(t, m) != [4]int{1, 0, 1, 100} || m["skippedCount"] != float64(301) {
+			t.Errorf("%v, skippedCount = %v", tally(t, m), m["skippedCount"])
+		}
+		if message, _ := failureOf(m); !strings.Contains(message, "And 300 more.") {
+			t.Errorf("message = %q", message)
+		}
+		if code := h.run(append([]string{"records", "import"}, args...)...); code != exitRefused {
+			t.Fatal(code)
+		}
+		said := h.stderr.String()
+		if n := strings.Count(said, "Skipped "); n != 101 || !strings.Contains(said, "Skipped 201 more, not listed.") {
+			t.Errorf("%d lines that say Skipped", n)
+		}
+	})
+
+	for what, add := range map[string]func(e *records.Export){
+		"records": func(e *records.Export) { e.Records = append(e.Records, records.Record{}) },
+		"labels":  func(e *records.Export) { e.Labels = append(e.Labels, records.Label{}) },
+	} {
+		t.Run("wrong "+what+" are not held until the file was read", func(t *testing.T) {
+			h := newTraceHarness(t)
+			export, kept := h.exportOf(h.key, a)
+			// A copy whose photo is missing fails only once the whole file was read.
+			export.Records = slices.DeleteFunc(export.Records, func(r records.Record) bool { return r.Photo != "" })
+			export.Labels = []records.Label{}
+			for range 100 {
+				add(&export)
+			}
+			m := h.imports(exitRefused, "record_unreadable", h.recordFile("export.json", export))
+			for _, row := range listOf(t, m, "skipped") {
+				if strings.Contains(row["message"].(string), kept[0].CopyID) {
+					t.Fatalf("%v", row)
+				}
+			}
+			if m["skippedCount"] != float64(101) {
+				t.Errorf("skippedCount = %v", m["skippedCount"])
+			}
+		})
+	}
+
+	// A record with its ids and a wrong form is named once, and not again for its label.
+	t.Run("a wrong copy is not named again for its label", func(t *testing.T) {
+		h := newTraceHarness(t)
+		export, kept := h.exportOf(h.key, a)
+		for i := range export.Records {
+			if export.Records[i].CopyID == kept[0].CopyID {
+				export.Records[i].Version = 2
+			}
+		}
+		m := h.imports(exitRefused, "record_unreadable", h.recordFile("export.json", export))
+		if tally(t, m) != [4]int{0, 0, 0, 1} || m["skippedCount"] != float64(1) {
+			t.Errorf("%v", m)
+		}
+	})
+}
+
 // Two runs can import at once, and the store takes a label that is there already as written. What
 // is reported has to be what is kept.
 func TestImportReportsTheLabelThatIsKept(t *testing.T) {

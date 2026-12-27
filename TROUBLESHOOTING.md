@@ -330,7 +330,7 @@ nothing to trace in it, so it is not imported. And it gives it for a record whos
 side from 8 to 4,096 pixels.
 
 From `lps records import`, `skipped` names each file that was left out, with its code and the reason,
-and the rest were kept. It takes a trace record or a file of `lps records export`. A sealed record on
+and the rest were kept. It lists at most 100 things, and `skippedCount` counts them all. It takes a trace record or a file of `lps records export`. A sealed record on
 its own is not one of those: `lps records open` makes a trace record of it, which can be imported. A
 `.pem` file is never read.
 

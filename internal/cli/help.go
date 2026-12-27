@@ -356,6 +356,7 @@ Flags:
                         "copiesMoved" counts the copies in the state folder it moved. For
                         import, "copies" lists each copy with its "photoId", "copyId", "label" and
                         "file", "copiesKept", "alreadyHere" and "labelsKept" count them, and
-                        "skipped" names each file it could not use, with its "code".
+                        "skipped" names each file it could not use, with its "code". It
+                        lists at most 100 things, and "skippedCount" counts them all.
   --timeout <duration>  Most time to spend, retries included. Default 5m.
 `
