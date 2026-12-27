@@ -518,6 +518,20 @@ func (f *finding) add(next finding) {
 	}
 }
 
+// namePhotos adds the photos that were sent to a refusal. One bad picture among them makes every
+// trace that compares it fail, and the API can only say which reference it was.
+func namePhotos(f *failure, sent []lookalike) *failure {
+	if f == nil || f.exit != exitRefused {
+		return f
+	}
+	var ids []string
+	for _, l := range sent {
+		ids = append(ids, l.photo.copies[0].kept[0].PhotoID)
+	}
+	return f.hint("If the message is about a reference, it is one of these kept photos, in this order: " + strings.Join(ids, ", ") +
+		". `lps records delete <photoId>` removes every record of a photo here, and the next trace runs without it.")
+}
+
 // traceOnline narrows the kept photos down to one copy, sending as little as each step needs.
 func (c *cmd) traceOnline(ctx context.Context, client *api.Client, picture []byte, contentType string, key *records.Key, kept *keptPhotos) (out finding, skipped int, f *failure) {
 	out.verdict = verdictNone
@@ -562,7 +576,7 @@ func (c *cmd) traceOnline(ctx context.Context, client *api.Client, picture []byt
 		if f = c.askForm(ctx, client, "/v1/matches", parts, &match, func() bool {
 			return match.Matched != nil && (!*match.Matched || match.BestIndex != nil && *match.BestIndex >= 0 && *match.BestIndex < len(best))
 		}); f != nil || !*match.Matched {
-			return out, skipped, f
+			return out, skipped, namePhotos(f, best)
 		}
 		alike := best[*match.BestIndex]
 		out.alike = cmp.Or(out.alike, alike.photo)
@@ -573,7 +587,7 @@ func (c *cmd) traceOnline(ctx context.Context, client *api.Client, picture []byt
 		}
 		marks, f := c.traceCopies(ctx, client, suspect, alike)
 		if f != nil {
-			return out, skipped, f
+			return out, skipped, namePhotos(f, []lookalike{alike})
 		}
 		out.add(marks)
 		best = slices.Delete(best, *match.BestIndex, *match.BestIndex+1)

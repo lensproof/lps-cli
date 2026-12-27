@@ -324,10 +324,9 @@ From `lps copy`, it can also mean that `lps records rotate` stopped before it wa
 again first.
 `record_does_not_open` means that the key is wrong or the record was changed.
 `record_unreadable` means that the file is not a record, or a part of it is missing.
-`lps records import` also gives it for a photo in an export that has no marked copies. There is
-nothing to trace in it, so it is not imported. And it gives it for a record whose picture
-`lps trace` could not send, which has to be a whole JPEG or PNG of at most 1,000,000 bytes, with each
-side from 8 to 4,096 pixels.
+`lps records import` also gives it for a record whose picture `lps trace` could not send. The picture
+has to be a whole color or gray JPEG of at most 1,000,000 bytes. Its long side has to be from 256 to
+4,096 pixels, and its short side at least 8.
 
 From `lps records import`, `skipped` names each file that was left out, with its code and the reason,
 and the rest were kept. It lists at most 100 things, and `skippedCount` counts them all. It takes a
@@ -455,7 +454,7 @@ between is answering. Unset `LPS_API_ORIGIN` to use the default.
 | `input_unreadable` | 5 | The file is missing, is not a regular file, or you cannot read it. |
 | `output_unwritable` | 5 | The output folder is missing, you cannot write to it, or the output path is itself a folder. Nothing was sent. |
 | `output_is_input` | 5 | The output path is the input file. Pick another path with `-o` or `--report`. |
-| `unreadable_file` | 5 | The file is damaged, incomplete, or built in a way that the API cannot read. Export it again. |
+| `unreadable_file` | 5 | The file is damaged, incomplete, or built in a way that the API cannot read. Export it again. In `lps trace`, a message about a reference is about a photo record kept here, and the hint names it. |
 | `ai_disclosure_required` | 5 | Your API key needs an AI source. Add `--ai-source`. |
 | `ai_disclosure_locked` | 5 | Your API key sets the AI values itself. Leave out `--ai-source` and `--ai-oversight`. |
 | `invalid_ai_disclosure`, `invalid_idempotency_key` | 5 | The API did not accept the value of a flag. Check `lps help sign`. |

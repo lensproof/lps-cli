@@ -39,6 +39,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"image"
+	"image/color"
 	stdjpeg "image/jpeg"
 	"image/png"
 	"io/fs"
@@ -939,6 +940,26 @@ func TestImportSkipsWhatAnExportHoldsThatItCannotUse(t *testing.T) {
 		})
 	}
 
+	t.Run("a photo that has no marked copies", func(t *testing.T) {
+		h := newTraceHarness(t)
+		export, kept := h.exportOf(h.key, a)
+		alone := unmarkedPhoto(t, h.key, "org_01TEST", strings.Repeat("ab", 16), smallJPEG)
+		export.Records = append(export.Records, alone)
+		m := h.imports(exitOK, "", h.recordFile("export.json", export))
+		if tally(t, m) != [4]int{1, 0, 1, 0} || m["photosWithoutCopies"] != 1.0 {
+			t.Errorf("%v", m)
+		}
+		if here := h.labelsHere(); here[kept[0].CopyID] != "Reader A" {
+			t.Errorf("copies here = %v", here)
+		}
+		if _, err := h.store.SealedOf(alone.PhotoID, ""); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("the photo was kept: %v", err)
+		}
+		if notices, _ := json.Marshal(m["notices"]); !strings.Contains(string(notices), "1 photo with no marked copies") {
+			t.Errorf("notices = %s", notices)
+		}
+	})
+
 	// A photo of an organization that makes no marked copies has no photo key, so nothing ties it
 	// to its id, and it can be put under any.
 	t.Run("a photo with no photo key", func(t *testing.T) {
@@ -1289,14 +1310,33 @@ func TestImportSaysWhenALabelIsKeptUnsealed(t *testing.T) {
 }
 
 // A record whose picture lps trace could not send would make every trace that compares it fail.
+// cmykJPEG is a blank JPEG of four colours, which Go reads and the API does not.
+func cmykJPEG(t *testing.T) []byte {
+	t.Helper()
+	b := []byte{0xFF, 0xD8, 0xFF, 0xEE, 0, 14, 'A', 'd', 'o', 'b', 'e', 0, 100, 0, 0, 0, 0, 0, 0xFF, 0xDB, 0, 67, 0}
+	b = append(b, bytes.Repeat([]byte{1}, 64)...)
+	b = append(b, 0xFF, 0xC0, 0, 20, 8, 0, 8, 1, 0, 4, 1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0, 4, 0x11, 0)
+	for _, table := range []byte{0x00, 0x10} { // one code of one bit, which ends the block
+		b = append(b, 0xFF, 0xC4, 0, 20, table, 1)
+		b = append(b, make([]byte, 16)...)
+	}
+	b = append(b, 0xFF, 0xDA, 0, 14, 4, 1, 0, 2, 0, 3, 0, 4, 0, 0, 63, 0)
+	b = append(b, make([]byte, 32)...)
+	b = append(b, 0xFF, 0xD9)
+	if m, err := stdjpeg.Decode(bytes.NewReader(b)); err != nil || m.ColorModel() != color.CMYKModel {
+		t.Fatalf("the picture does not decode as CMYK, so it proves nothing: %v", err)
+	}
+	return b
+}
+
 func TestImportSkipsARecordWhosePictureTraceCouldNotSend(t *testing.T) {
 	var pngPicture bytes.Buffer
-	if err := png.Encode(&pngPicture, image.NewGray(image.Rect(0, 0, 8, 8))); err != nil {
+	if err := png.Encode(&pngPicture, image.NewGray(image.Rect(0, 0, 256, 8))); err != nil {
 		t.Fatal(err)
 	}
 	padded := func(n int) []byte { return append(bytes.Clone(smallJPEG), make([]byte, n-len(smallJPEG))...) }
 	// Enough grain that cutting its end leaves the whole header and part of the picture.
-	grain := image.NewGray(image.Rect(0, 0, 64, 64))
+	grain := image.NewGray(image.Rect(0, 0, 256, 64))
 	for i := range grain.Pix {
 		grain.Pix[i] = byte(i * 37)
 	}
@@ -1309,16 +1349,17 @@ func TestImportSkipsARecordWhosePictureTraceCouldNotSend(t *testing.T) {
 		taken   bool
 	}{
 		"a JPEG":                   {picture: smallJPEG, taken: true},
-		"a PNG":                    {picture: pngPicture.Bytes(), taken: true},
+		"a PNG":                    {picture: pngPicture.Bytes()},
+		"a CMYK JPEG":              {picture: cmykJPEG(t)},
 		"1,000,000 bytes":          {picture: padded(1_000_000), taken: true},
 		"1,000,001 bytes":          {picture: padded(1_000_001)},
 		"only the start of a JPEG": {picture: jpeg},
 		"a JPEG that is cut off":   {picture: grainy.Bytes()[:grainy.Len()-100]},
-		"a PNG that is cut off":    {picture: pngPicture.Bytes()[:40]},
-		"a side under 8 pixels":    {picture: jpegOf(7, 8)},
+		"a side under 8 pixels":    {picture: jpegOf(7, 256)},
+		"both sides under 256":     {picture: jpegOf(255, 255)},
 		"4,096 pixels on one side": {picture: jpegOf(4096, 8), taken: true},
 		"a side over 4,096 pixels": {picture: jpegOf(8, 4097)},
-		"not a JPEG or PNG at all": {picture: []byte("GIF89a")},
+		"not a picture at all":     {picture: []byte("GIF89a")},
 	} {
 		t.Run(what, func(t *testing.T) {
 			h := newTraceHarness(t)

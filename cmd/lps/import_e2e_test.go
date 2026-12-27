@@ -34,9 +34,9 @@ func TestKilledImportLeavesWholeRecordsAndARerunFinishes(t *testing.T) {
 	if err := key.WriteNew(keyFile); err != nil {
 		t.Fatal(err)
 	}
-	// Import takes only a picture that opens as one.
+	// Import takes only a picture that the API could have written.
 	var picture bytes.Buffer
-	if err := stdjpeg.Encode(&picture, image.NewGray(image.Rect(0, 0, 8, 8)), nil); err != nil {
+	if err := stdjpeg.Encode(&picture, image.NewGray(image.Rect(0, 0, 256, 8)), nil); err != nil {
 		t.Fatal(err)
 	}
 	// The records as another computer exports them.

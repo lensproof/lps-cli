@@ -14,9 +14,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"image"
-	_ "image/jpeg" // for image.Decode
-	_ "image/png"  // for image.Decode
+	"image/color"
+	stdjpeg "image/jpeg"
 	"io"
 	"io/fs"
 	"maps"
@@ -70,6 +69,7 @@ type importer struct {
 	copies             []importedCopy
 	skipped            []importSkip // the first maxListed of them
 	skippedCount       int
+	unmarked           int      // photos with no marked copies, which have nothing to trace
 	first              *failure // why the first thing was skipped
 	traced             bool     // a trace record was imported, whose file holds its secrets unsealed
 }
@@ -151,6 +151,10 @@ func (c *cmd) recordsImport(ctx context.Context, rf recordsFlags, store records.
 	return im.answer(stopped)
 }
 
+// errUnmarked is why a photo with no photo key is not kept. It has nothing to trace, and nothing
+// ties it to its id, so it could lie under the id of another photo.
+var errUnmarked = fail(exitRefused, "record_unreadable", "Its photo has no marked copies to trace, so it was not imported.")
+
 // answer words what the run did. stopped is why it did not get to the end, if it did not.
 func (im *importer) answer(stopped *failure) (map[string]any, *failure) {
 	c := im.c
@@ -169,6 +173,12 @@ func (im *importer) answer(stopped *failure) (map[string]any, *failure) {
 			c.note(fmt.Sprintf("Skipped %d more, not listed.", more))
 		}
 	}
+	switch {
+	case im.unmarked == 1:
+		c.note("Left out 1 photo with no marked copies. There is nothing in it to trace.")
+	case im.unmarked > 1:
+		c.note(fmt.Sprintf("Left out %d photos with no marked copies. There is nothing in them to trace.", im.unmarked))
+	}
 	if im.traced {
 		c.note("The trace record files that were imported still hold the secret records unsealed. Keep them somewhere safe, or delete them.")
 	}
@@ -185,7 +195,8 @@ func (im *importer) answer(stopped *failure) (map[string]any, *failure) {
 		row.Label, row.File = api.Printable(row.Label), api.Printable(row.File)
 	}
 	result := map[string]any{"action": "import", "copiesKept": im.kept, "alreadyHere": im.here, "labelsKept": im.labels,
-		"copies": im.copies, "skipped": im.skipped, "skippedCount": im.skippedCount}
+		"copies": im.copies, "skipped": im.skipped, "skippedCount": im.skippedCount,
+		"photosWithoutCopies": im.unmarked}
 
 	ended := stopped
 	if ended == nil && im.skippedCount > 0 {
@@ -246,30 +257,34 @@ func traceRecord(data []byte) (records.Trace, error) {
 	case !records.IsID(t.PhotoID):
 		return t.Trace, errors.New("the trace record's photoId is missing or not as the API writes it")
 	case !usablePicture(picture):
-		return t.Trace, errors.New("the trace record's picture is not a JPEG or PNG that lps trace can send")
+		return t.Trace, errors.New("the trace record's picture is not a JPEG that lps trace can send")
 	}
 	return t.Trace, nil
 }
 
-// What the Sign API takes as a reference picture: at most this many bytes, and no side under
-// this many pixels. The longest side it writes is 1,024 pixels, and the bound here is well above
-// that, so that decoding a picture takes little memory.
+// The API writes a reference picture as a color or gray JPEG. Its longest side is at most 1,024
+// pixels, and the bound here is well above that, so that decoding one takes little memory. The
+// other bounds are what the API takes back.
 const (
-	maxPictureBytes                = 1_000_000
-	minPictureSide, maxPictureSide = 8, 4096
+	maxPictureBytes          = 1_000_000
+	minShortSide             = 8
+	minLongSide, maxLongSide = 256, 4096
 )
 
 // usablePicture says whether data is a reference picture that lps trace can send. One that it
 // cannot would make every trace that compares it fail.
 func usablePicture(data []byte) bool {
-	if !isPicture(data) || len(data) > maxPictureBytes {
+	if len(data) > maxPictureBytes {
 		return false
 	}
-	size, _, err := image.DecodeConfig(bytes.NewReader(data))
-	if err != nil || min(size.Width, size.Height) < minPictureSide || max(size.Width, size.Height) > maxPictureSide {
+	size, err := stdjpeg.DecodeConfig(bytes.NewReader(data))
+	if err != nil || size.ColorModel != color.YCbCrModel && size.ColorModel != color.GrayModel {
 		return false
 	}
-	_, _, err = image.Decode(bytes.NewReader(data))
+	if long := max(size.Width, size.Height); min(size.Width, size.Height) < minShortSide || long < minLongSide || long > maxLongSide {
+		return false
+	}
+	_, err = stdjpeg.Decode(bytes.NewReader(data))
 	return err == nil
 }
 
@@ -451,7 +466,11 @@ func (im *importer) export(ctx context.Context, path string, r io.Reader) *failu
 				if records.IsID(rec.PhotoID) {
 					failed[rec.PhotoID] = f
 				}
-				im.skip(path, about(f, "photo "+rec.PhotoID))
+				if f == errUnmarked {
+					im.unmarked++
+				} else {
+					im.skip(path, about(f, "photo "+rec.PhotoID))
+				}
 			}
 		}
 		switch {
@@ -548,13 +567,11 @@ func (im *importer) keepPhoto(rec records.Record) *failure {
 	if err != nil {
 		return openFailure(err)
 	}
-	// With no photo key, nothing ties this photo to its id, so it could lie under the id of
-	// another one.
 	if photoKey == nil {
-		return fail(exitRefused, "record_unreadable", "It has no marked copies to trace, so it was not imported.")
+		return errUnmarked
 	}
 	if !usablePicture(picture) {
-		return fail(exitRefused, "record_unreadable", "Its picture is not a JPEG or PNG that lps trace can send, so it was not imported.")
+		return fail(exitRefused, "record_unreadable", "Its picture is not a JPEG that lps trace can send, so it was not imported.")
 	}
 	switch _, err := im.store.SealedOf(rec.PhotoID, ""); {
 	case errors.Is(err, fs.ErrNotExist):

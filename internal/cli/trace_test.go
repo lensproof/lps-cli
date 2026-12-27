@@ -205,8 +205,8 @@ type shot struct {
 	model        string
 }
 
-// smallJPEG is a real 8 by 8 pixel JPEG, which import takes as a reference picture.
-var smallJPEG = jpegOf(8, 8)
+// smallJPEG is a real JPEG, about the smallest that import takes as a reference picture.
+var smallJPEG = jpegOf(256, 8)
 
 // jpegOf is a gray JPEG of that size.
 func jpegOf(width, height int) []byte {
@@ -586,6 +586,33 @@ func TestTraceRanksPhotosByDirectionNotByLength(t *testing.T) {
 
 // Only five photos are compared. When more looked like the picture, an answer that is not a
 // match is not complete, and a none must not say that no photo looks like it.
+func TestTraceNamesTheKeptPhotosWhenTheAPIRefusesAPicture(t *testing.T) {
+	for _, path := range []string{"/v1/matches", "/v1/traces"} {
+		t.Run(path, func(t *testing.T) {
+			h := newTraceHarness(t)
+			a, b := newShot(1, toward(0.8)), newShot(2, toward(0.9))
+			h.sealed(a, "local", label)
+			h.sealed(b, "local", "Kim")
+			h.tr.shows = a.picture
+			h.api.answer = func(r got) reply {
+				if r.path == path {
+					return reply{status: 422, code: "unreadable_file"}
+				}
+				return h.tr.answer(r)
+			}
+			// In the order in which they were sent, so that the API's "Reference 2" can be found.
+			want := ": " + records.PhotoID(b.key, "local") + ", " + records.PhotoID(a.key, "local") + "."
+			if path == "/v1/traces" {
+				want = ": " + records.PhotoID(a.key, "local") + "."
+			}
+			_, hint := failureOf(h.expect(exitRefused, "unreadable_file", h.suspect))
+			if !strings.Contains(hint, want) || !strings.Contains(hint, "`lps records delete <photoId>`") {
+				t.Errorf("hint = %q, want %q in it", hint, want)
+			}
+		})
+	}
+}
+
 func TestTraceSaysWhenMorePhotosLookedLikeThePictureThanItCompared(t *testing.T) {
 	const (
 		one  = "1 more photo looked like the picture and was not compared."

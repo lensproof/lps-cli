@@ -36,7 +36,8 @@ the exit code and `error.code`, never on `error.message`.
   record or an export from `lps records export`. Offline and not billed. It reports `copiesKept`,
   `alreadyHere`, `labelsKept`, `copies`, `skipped` and `skippedCount`, and exits 5 when anything
   was skipped. That includes a `record_write_failed` from this command, which is not billed.
-  `skipped` lists at most 100 things, and `skippedCount` counts them all.
+  `skipped` lists at most 100 things, and `skippedCount` counts them all. `photosWithoutCopies`
+  counts photos left out because they have no marked copies to trace, which is not a failure.
   `--for <label>` names who the copies of trace records are for. Pass the paths, and do not open
   the files: a trace record is a secret. It needs a records key, as `lps copy` does. It does not
   read a file named `.pem`. Import only records from someone the person trusts, and ask when you do

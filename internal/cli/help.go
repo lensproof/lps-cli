@@ -363,5 +363,7 @@ Flags:
                         "file", "copiesKept", "alreadyHere" and "labelsKept" count them, and
                         "skipped" names each file it could not use, with its "code". It
                         lists at most 100 things, and "skippedCount" counts them all.
+                        "photosWithoutCopies" counts the photos of an export that were
+                        left out because they have no marked copies to trace.
   --timeout <duration>  Most time to spend, retries included. Default 5m.
 `
