@@ -150,18 +150,26 @@ func Open(dir string, now func() time.Time) (*Journal, error) {
 	} else if err != nil {
 		return nil, err
 	}
-	switch {
-	case !fi.IsDir():
-		return nil, fmt.Errorf("%s is not a folder", dir)
-	case runtime.GOOS != "windows" && fi.Mode().Perm()&0o022 != 0:
-		// Another user could plant entries or symlinks in a shared folder.
-		return nil, fmt.Errorf("%s can be written by other users; use a folder only you can write", dir)
-	case runtime.GOOS != "windows" && !ownedByMe(fi):
-		return nil, fmt.Errorf("%s belongs to another user; use a folder of your own", dir)
+	if err := usable(dir, fi); err != nil {
+		return nil, err
 	}
 	j := &Journal{dir: dir, now: now}
 	j.prune()
 	return j, nil
+}
+
+// usable says why the entries in dir cannot be trusted, if they cannot.
+func usable(dir string, fi fs.FileInfo) error {
+	switch {
+	case !fi.IsDir():
+		return fmt.Errorf("%s is not a folder", dir)
+	case runtime.GOOS != "windows" && fi.Mode().Perm()&0o022 != 0:
+		// Another user could plant entries or symlinks in a shared folder.
+		return fmt.Errorf("%s can be written by other users; use a folder only you can write", dir)
+	case runtime.GOOS != "windows" && !ownedByMe(fi):
+		return fmt.Errorf("%s belongs to another user; use a folder of your own", dir)
+	}
+	return nil
 }
 
 // prune removes entries and approved markers unused for PruneAfter. An unreadable one goes by
@@ -386,6 +394,10 @@ func read(path string) (entry, error) {
 	if err != nil {
 		return entry{}, err
 	}
+	return parse(raw)
+}
+
+func parse(raw []byte) (entry, error) {
 	var e entry
 	if err := json.Unmarshal(raw, &e); err != nil || e.Key == "" {
 		return entry{}, errCorrupt
@@ -393,10 +405,14 @@ func read(path string) (entry, error) {
 	return e, nil
 }
 
-// write puts e at path through a synced temporary file. With replace it renames over any
-// entry; without, it links and fails with fs.ErrExist when an entry is already there.
 func write(path string, e entry, replace bool) error {
 	raw, _ := json.Marshal(e)
+	return writeRaw(path, raw, replace)
+}
+
+// writeRaw puts raw at path through a synced temporary file. With replace it renames over any
+// entry; without, it links and fails with fs.ErrExist when an entry is already there.
+func writeRaw(path string, raw []byte, replace bool) error {
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, ".entry-*")
 	if err != nil {
@@ -422,11 +438,15 @@ func write(path string, e entry, replace bool) error {
 	if err != nil {
 		return err
 	}
+	syncDir(dir)
+	return nil
+}
+
+func syncDir(dir string) {
 	if d, err := os.Open(dir); err == nil {
 		d.Sync()
 		d.Close()
 	}
-	return nil
 }
 
 // NewKey returns a random UUID v4, which the API accepts as an Idempotency-Key.

@@ -13,8 +13,12 @@
   user can read the saved key with `security find-generic-password -s lens-proof-sign-cli
   -a <origin> -w` and no prompt. The keychain protects the key at rest and from other users,
   not from your own other programs.
-- Idempotency-Keys, one small JSON file per file signed or copy made, in the user cache folder
-  (`LPS_STATE_DIR` overrides it, and must be an absolute path). A folder the CLI creates is mode
+- Idempotency-Keys, one small JSON file per file signed or copy made, in
+  `~/Library/Application Support/lps/state` on macOS and `$XDG_STATE_HOME/lps` or
+  `~/.local/state/lps` on Linux (`LPS_STATE_DIR` overrides it, and must be an absolute path). A
+  backup of your home folder can include them. Before v0.7.0 they were in the user cache folder,
+  and the first `lps sign`, `lps copy` or `lps records rotate` after the update moves them. It
+  leaves the hidden `.entry-` files described below in the cache folder. A folder the CLI creates is mode
   0700, and each file is 0600. An existing folder that group or others can write is refused; one
   that others can only read keeps its permissions, so they can list the file names but not read
   the files. A signed file's entry is named by the SHA-256 of the API origin and the input. A

@@ -28,6 +28,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -844,20 +845,75 @@ func classify(code string, status int) (int, string) {
 	return exitRefused, "Change the request before trying again. Run lps help for the accepted options."
 }
 
-func (c *cmd) journal() (*journal.Journal, error) {
-	dir := c.env.Getenv(stateEnv)
-	if dir == "" {
-		base, err := os.UserCacheDir()
-		if err != nil {
+func (c *cmd) journal(ctx context.Context) (*journal.Journal, error) {
+	dir, was, err := stateDir(runtime.GOOS, c.env.Getenv)
+	if err != nil {
+		return nil, err
+	}
+	j, err := journal.Open(dir, c.env.Now)
+	if err != nil {
+		return nil, err
+	}
+	if was != "" {
+		if err := j.TakeOver(ctx, was); err != nil {
 			return nil, err
 		}
-		dir = filepath.Join(base, "lens-proof-sign", "idempotency")
-	} else if !filepath.IsAbs(dir) {
-		// A relative folder is a different journal from each working directory, so a rerun
-		// from elsewhere would mint a new key and could be billed again.
-		return nil, fmt.Errorf("%s is %q, which is not an absolute path", stateEnv, dir)
+		// Past --timeout nothing is sent, so no key may be recorded as sent.
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 	}
-	return journal.Open(dir, c.env.Now)
+	return j, nil
+}
+
+// noJournal says why nothing was sent when journal failed. hint is for a folder that cannot be used.
+func noJournal(ctx context.Context, err error, hint string) *failure {
+	var move *journal.MoveError
+	switch {
+	case ctx.Err() != nil:
+		return fail(exitTryLater, "photo_busy", "The saved Idempotency-Keys were not ready before the --timeout ran out, or lps was stopped. Nothing was sent.").hint("Run the same command again. If another lps is running, wait for it, or give a longer --timeout.")
+	case errors.As(err, &move):
+		return fail(exitUsage, "journal_unavailable", fmt.Sprintf("T%s. Nothing was sent.", strings.TrimPrefix(err.Error(), "t"))).
+			hint("Fix that folder, then run the same command again. Do not use another " + stateEnv + " or a new key to get past this: a file whose answer was lost could then be billed again.")
+	}
+	return fail(exitUsage, "journal_unavailable", fmt.Sprintf("Cannot keep the Idempotency-Key on disk: %v. Nothing was sent.", err)).hint(hint)
+}
+
+// stateDir is where the Idempotency-Keys are kept: a folder that nothing empties on its own. was is
+// the cache folder that an lps before v0.7.0 used, which cleaner apps empty. It is "" when
+// LPS_STATE_DIR is set.
+func stateDir(goos string, getenv func(string) string) (dir, was string, err error) {
+	if dir := getenv(stateEnv); dir != "" {
+		if !filepath.IsAbs(dir) {
+			// A relative folder is a different journal from each working directory, so a rerun
+			// from elsewhere would mint a new key and could be billed again.
+			return "", "", fmt.Errorf("%s is %q, which is not an absolute path", stateEnv, dir)
+		}
+		return dir, "", nil
+	}
+	home := getenv("HOME")
+	state, cache := filepath.Join(home, ".local", "state"), filepath.Join(home, ".cache")
+	if goos == "darwin" {
+		cache = filepath.Join(home, "Library", "Caches")
+	} else {
+		if base := getenv("XDG_STATE_HOME"); filepath.IsAbs(base) {
+			state = base
+		}
+		if base := getenv("XDG_CACHE_HOME"); filepath.IsAbs(base) {
+			cache = base
+		}
+	}
+	dir = filepath.Join(state, "lps")
+	if goos == "darwin" {
+		dir = filepath.Join(home, "Library", "Application Support", "lps", "state")
+	}
+	if !filepath.IsAbs(dir) {
+		return "", "", fmt.Errorf("HOME is not an absolute path, so there is no state folder; set %s", stateEnv)
+	}
+	if filepath.IsAbs(cache) {
+		was = filepath.Join(cache, "lens-proof-sign", "idempotency")
+	}
+	return dir, was, nil
 }
 
 func intHeader(h interface{ Get(string) string }, name string) (int, bool) {

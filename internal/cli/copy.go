@@ -154,10 +154,9 @@ func runCopy(ctx context.Context, c *cmd, args []string) (map[string]any, *failu
 	if f != nil {
 		return nil, f
 	}
-	j, err := c.journal()
+	j, err := c.journal(ctx)
 	if err != nil {
-		return nil, fail(exitUsage, "journal_unavailable", fmt.Sprintf("Cannot keep the Idempotency-Key on disk: %v. Nothing was sent.", err)).
-			hint("Set " + stateEnv + " to a folder this user can write.")
+		return nil, noJournal(ctx, err, "Set "+stateEnv+" to a folder this user can write.")
 	}
 	name, _ := json.Marshal([]string{"/v1/copies", fileDigest, cf.label, cf.aiSource, cf.aiOversight, givenKey})
 	photo, _ := json.Marshal([]string{"/v1/copies", fileDigest})

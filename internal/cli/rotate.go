@@ -98,7 +98,7 @@ func (c *cmd) recordsRotate(ctx context.Context, rf recordsFlags, store records.
 // resealJournal moves the entries of unfinished copies along, so that they can be finished with
 // the new key.
 func (c *cmd) resealJournal(ctx context.Context, from, to *records.Key) (moved int, err error) {
-	j, err := c.journal()
+	j, err := c.journal(ctx)
 	if err != nil {
 		return 0, err
 	}

@@ -273,6 +273,14 @@ not have to write them yourself.
   batch makes about one usage call; a starter answer is never remembered. The marker lives in
   the state folder, so without a writable one every caller-key send asks usage, which allows
   30 reads a minute.
+- **The saved keys are in the state folder.** It is `~/Library/Application Support/lps/state` on
+  macOS and `$XDG_STATE_HOME/lps` or `~/.local/state/lps` on Linux, and `LPS_STATE_DIR` names
+  another one. Do not empty it while an answer is lost: without the key, a rerun is billed again.
+  Before v0.7.0 it was in the cache folder, which cleaner apps empty. The first run after the update
+  moves the keys, and sends nothing if it cannot. An earlier `lps` does not find them there, so do
+  not go back to one while an answer is lost. If a CI job or a container keeps only the cache
+  folder between runs, set `LPS_STATE_DIR` to a folder that it keeps, and move the old files there
+  before you update.
 - **Retries follow the published table, and every attempt is counted.** A `429`, a busy server, or a key still in use
   waits for `Retry-After`. A `500`, `502`, or `503` backs off. A `504` from validation is
   retried once. Nothing else is retried. The CLI never waits longer than `--timeout`, and it

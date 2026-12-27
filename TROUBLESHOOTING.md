@@ -179,6 +179,12 @@ absolute path of a folder this user can write and no other user can (a shared fo
 `/tmp` is refused). For `lps sign` you can also pass `--idempotency-key` with a UUID you keep
 and reuse on reruns.
 
+If the message says "The entries of an earlier lps could not be moved", the cache folder that it
+names still holds keys from before v0.7.0. Fix what the message says about that folder and run the
+command again. If you set `LPS_STATE_DIR` or remove that folder instead, those keys are not used,
+and a file whose answer was lost can be billed again. An earlier `lps` may not find them any more
+either, so do not go back to one.
+
 From `lps records rotate` it means that entries of unfinished copies may still be under the old key.
 The records in the records folder, if there are any, are on the new key. Fix the state folder, then
 run the same rotate again.
@@ -243,8 +249,10 @@ can still use a starter signature or count toward your limits.
 
 ### `photo_busy` (exit 6)
 
-Another `lps copy` of the same photo is running, and this one waited for it until `--timeout`. Nothing
-was sent. Run it again when the other one has finished.
+Another `lps copy` of the same photo is running, or another `lps` is using the saved
+Idempotency-Keys, and this one waited for it until `--timeout`. The first run after an update moves
+the saved keys, which can also take longer than a short `--timeout`. Nothing was sent. Run it again
+when the other one has finished.
 
 ### `photo_key_conflict` (exit 5)
 

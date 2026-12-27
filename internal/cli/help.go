@@ -46,7 +46,8 @@ Environment:
                             ~/Library/Application Support/lps/records on macOS, and
                             $XDG_DATA_HOME/lps/records or ~/.local/share/lps/records on Linux.
   LPS_STATE_DIR             Where pending Idempotency-Keys are kept. Must be an absolute path.
-                            Default: the user cache folder.
+                            Default: ~/Library/Application Support/lps/state on macOS, and
+                            $XDG_STATE_HOME/lps or ~/.local/state/lps on Linux.
 
 Exit codes:
 ` + exitCodesText() + ``

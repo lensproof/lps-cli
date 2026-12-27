@@ -100,6 +100,8 @@ func runSign(ctx context.Context, c *cmd, args []string) (map[string]any, *failu
 		return nil, f
 	}
 
+	ctx, cancel := context.WithTimeout(ctx, co.timeout)
+	defer cancel()
 	// One key per file, on disk before the first byte is sent.
 	var j *journal.Journal
 	id := journal.ID(client.Origin, data)
@@ -109,9 +111,8 @@ func runSign(ctx context.Context, c *cmd, args []string) (map[string]any, *failu
 	callerKey := idemKey != ""
 	if idemKey == "" {
 		var err error
-		if j, err = c.journal(); err != nil {
-			return nil, fail(exitUsage, "journal_unavailable", fmt.Sprintf("Cannot keep the Idempotency-Key on disk: %v. Nothing was sent.", err)).
-				hint("Set " + stateEnv + " to a folder this user can write. For an approved organization, --idempotency-key with a UUID you keep and reuse on reruns also works; a starter workspace refuses it.")
+		if j, err = c.journal(ctx); err != nil {
+			return nil, noJournal(ctx, err, "Set "+stateEnv+" to a folder this user can write. For an approved organization, --idempotency-key with a UUID you keep and reuse on reruns also works; a starter workspace refuses it.")
 		}
 		lease, err := j.Acquire(id, newKey)
 		var nk *journal.NeedsNewKeyError
@@ -136,8 +137,6 @@ func runSign(ctx context.Context, c *cmd, args []string) (map[string]any, *failu
 	if aiOversight != "" {
 		header["X-Lens-AI-Oversight"] = aiOversight
 	}
-	ctx, cancel := context.WithTimeout(ctx, co.timeout)
-	defer cancel()
 	stateless := " If the next run cannot see this run's state folder (" + stateEnv + "), add --idempotency-key " + idemKey + "; that keeps the rerun free for an approved organization only."
 	res, f := c.sendBilled(ctx, *client, j, id, api.Request{Method: "POST", Path: "/v1/sign", Body: data, Header: header}, exposed, callerKey, stateless)
 	// With --new-key, the same command again is a new signature, so the rerun has to drop it.
@@ -345,7 +344,7 @@ func (c *cmd) sendBilled(ctx context.Context, client api.Client, j *journal.Jour
 	workspace := ""
 	cache := j
 	if cache == nil {
-		cache, _ = c.journal() // a caller key still remembers "approved"; no folder, no memory
+		cache, _ = c.journal(ctx) // a caller key still remembers "approved"; no folder, no memory
 	}
 	if exposed {
 		// An earlier run may have been billed for this key. An approved organization gets a
