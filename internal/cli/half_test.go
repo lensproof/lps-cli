@@ -15,6 +15,7 @@ package cli
 //   - A half that the API wrote again with other bytes is kept twice.
 //   - A half kept apart is saved with Lens Proof under an id that is no organization.
 //   - lps copy does not see who a copy kept apart is for, and bills that label again.
+//   - A damaged record of another photo stops lps copy while it looks for the copies kept apart.
 //   - A photo of an export is kept with no copy, where it can stand in for one that comes later,
 //     and nothing says so.
 //   - lps says to delete a photo and import its records again, and the person then pays for a
@@ -27,6 +28,7 @@ import (
 	"image/color"
 	stdjpeg "image/jpeg"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -335,6 +337,23 @@ func TestCopyCountsTheLabelOfACopyKeptApart(t *testing.T) {
 				t.Errorf("exit %d\n%s", code, h.stdout.String())
 			}
 		})
+	}
+}
+
+func TestCopyIsNotStoppedByADamagedRecordOfAnotherPhoto(t *testing.T) {
+	h := newTraceHarness(t)
+	mine := ownShot()
+	own := h.recordFile("own.json", h.trace(mine, "org_01TEST"))
+	other := filepath.Join(h.store.Dir, strings.Repeat("e", 32))
+	if err := os.MkdirAll(other, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(other, strings.Repeat("f", 32)+".json"), []byte("damaged"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.tr.copied = copyReply(t, h.trace(mine, "org_01TEST"), nil, signedJPEG)
+	if code := h.run("copy", h.file("photo.jpg", jpeg), "--for", "Dana", "--photo-key-from", own, "--json"); code != exitOK {
+		t.Errorf("exit %d\n%s", code, h.stdout.String())
 	}
 }
 

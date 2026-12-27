@@ -13,9 +13,12 @@ import (
 	"encoding/base64"
 	hexenc "encoding/hex"
 	"encoding/json"
+	"errors"
 	"image"
 	"image/draw"
+	"io/fs"
 	"iter"
+	"os"
 	"strconv"
 	"strings"
 
@@ -53,18 +56,26 @@ func orgTexts(org string, picture []byte) iter.Seq[string] {
 
 // keptApart is the photo ids of the records of this photo key that are under no organization's
 // id. A second half of a key is kept under such an id, and who its copies are for counts as much.
+// A folder that cannot be read is passed over, so that a damaged record of another photo stops
+// no copy. checkKept still reads the ids that the new copy could join.
 func keptApart(store records.Store, photoKey []byte, encoded string) (ids []string, err error) {
-	entries, err := store.List()
-	if err != nil {
+	folders, err := os.ReadDir(store.Dir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
-	for _, e := range entries {
-		if e.Sealed {
-			if org := cmp.Or(e.Record.OrgID, e.Photo.OrgID); isLocal(org) && records.PhotoID(photoKey, org) == e.PhotoID {
+	for _, folder := range folders {
+		entries, err := store.Photo(folder.Name())
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if e.Sealed {
+				if org := cmp.Or(e.Record.OrgID, e.Photo.OrgID); isLocal(org) && records.PhotoID(photoKey, org) == e.PhotoID {
+					ids = append(ids, e.PhotoID)
+				}
+			} else if p, err := store.PlainPhotoOf(e.PhotoID); err == nil && p.Key == encoded {
 				ids = append(ids, e.PhotoID)
 			}
-		} else if p, err := store.PlainPhotoOf(e.PhotoID); err == nil && p.Key == encoded {
-			ids = append(ids, e.PhotoID)
 		}
 	}
 	return ids, nil
