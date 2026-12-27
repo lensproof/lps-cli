@@ -10,6 +10,8 @@ package cli
 //     not written.
 //   - A rotation puts back a record that lps records delete removed.
 //   - In a half rotated folder lps copy cannot read who has a copy, and bills a second one.
+//   - After a rotation lps copy still takes the old key, and that copy's record stays behind on it.
+//   - lps copy refuses a key that is in use, because of a rotation that did not end or was turned back.
 
 import (
 	"context"
@@ -765,5 +767,94 @@ func TestTraceRemoteAfterARotationFindsACopyMadeElsewhere(t *testing.T) {
 	m := h.expect(exitOK, "", h.suspect, "--remote")
 	if m["name"] != name || m["copyId"] != record.CopyID || m["copiesChecked"] != 2.0 || m["recordsNotOpened"] != 0.0 {
 		t.Fatalf("%v", m)
+	}
+}
+
+// refusesReplaced copies the photo at path with keyFile, and wants no request and no file from it.
+func refusesReplaced(t *testing.T, h *copyHarness, path, keyFile string) {
+	t.Helper()
+	sent, written := len(h.api.requests()), len(h.outputs())
+	m := h.expect(exitRefused, "records_key_replaced", path, "--for", "Sam", "--key-file", keyFile)
+	message, hint := failureOf(m)
+	if !strings.HasSuffix(message, "Nothing was sent.") || !strings.Contains(hint, "LPS_RECORDS_KEY") {
+		t.Errorf("message %q, hint %q", message, hint)
+	}
+	if len(h.api.requests()) != sent || len(h.outputs()) != written {
+		t.Error("a copy was sent or written")
+	}
+	if made, _ := filepath.Glob(filepath.Join(h.state, "*.json")); len(made) != sent {
+		t.Errorf("%d journal entries, want %d", len(made), sent)
+	}
+}
+
+func TestCopyRefusesAKeyThatARotationReplaced(t *testing.T) {
+	first, second, third := photoKey(), photoKey(), photoKey()
+	h := newCopyHarness(t, copyReply(t, copyTrace(first), nil, signedJPEG), copyReply(t, copyTrace(second), nil, signedJPEG), copyReply(t, copyTrace(third), nil, signedJPEG))
+	oldFile, nextFile := h.vars["LPS_RECORDS_KEY"], filepath.Join(h.dir, "next-key.pem")
+	next := newKeyFile(t, nextFile)
+	h.expect(exitOK, "", h.photo, "--for", label)
+	// Another photo, as nothing kept of it could give the old key away.
+	other := h.file("dog.jpg", append(append([]byte(nil), jpeg...), 'd'))
+	rotate := func(from, to string) {
+		t.Helper()
+		if code := h.run("records", "rotate", "--key-file", from, "--to-key", to, "--json"); code != exitOK {
+			t.Fatalf("rotate: exit %d\n%s", code, h.stdout.String())
+		}
+	}
+
+	rotate(oldFile, nextFile)
+	refusesReplaced(t, h, other, oldFile)
+	if message, _ := failureOf(h.json()); !strings.Contains(message, h.key.ID()) || !strings.Contains(message, next.ID()) {
+		t.Errorf("the message does not name both keys: %q", message)
+	}
+	h.expect(exitOK, "", other, "--for", "Sam", "--key-file", nextFile)
+
+	// Turned back, the first key is the one in use again.
+	rotate(nextFile, oldFile)
+	refusesReplaced(t, h, h.file("cow.jpg", append(append([]byte(nil), jpeg...), 'c')), nextFile)
+	h.expect(exitOK, "", h.file("cow.jpg", append(append([]byte(nil), jpeg...), 'c')), "--for", "Sam", "--key-file", oldFile)
+}
+
+func TestCopyThatWaitedForARotationRefusesTheOldKey(t *testing.T) {
+	h := newCopyHarness(t, copyReply(t, copyTrace(photoKey()), nil, signedJPEG), copyReply(t, copyTrace(photoKey()), nil, signedJPEG))
+	h.expect(exitOK, "", h.photo, "--for", label)
+	next := newKeyFile(t, filepath.Join(h.dir, "next-key.pem"))
+	release := holdStore(t, h.store)
+	copied := make(chan int, 1)
+	go func() {
+		copied <- h.run("copy", h.file("dog.jpg", append(append([]byte(nil), jpeg...), 'd')), "--for", "Sam", "--json")
+	}()
+	select {
+	case <-copied:
+		t.Fatal("the copy did not wait")
+	case <-time.After(500 * time.Millisecond):
+	}
+	if _, err := h.store.Rotate(context.Background(), h.key, next); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	if code := <-copied; code != exitRefused || errCode(h.json()) != "records_key_replaced" || len(h.api.requests()) != 1 {
+		t.Fatalf("exit %d, %d requests\n%s", code, len(h.api.requests()), h.stdout.String())
+	}
+}
+
+// While a part is left on the old key, the rotation did not end, and either key can be the one in use.
+func TestCopyTakesBothKeysWhenARotationLeftAPart(t *testing.T) {
+	h := newCopyHarness(t, copyReply(t, copyTrace(photoKey()), nil, signedJPEG), copyReply(t, copyTrace(photoKey()), nil, signedJPEG), copyReply(t, copyTrace(photoKey()), nil, signedJPEG))
+	oldFile, nextFile := h.vars["LPS_RECORDS_KEY"], filepath.Join(h.dir, "next-key.pem")
+	newKeyFile(t, nextFile)
+	m := h.expect(exitOK, "", h.photo, "--for", label)
+	if code := h.run("records", "rotate", "--to-key", nextFile, "--json"); code != exitOK {
+		t.Fatalf("rotate: exit %d\n%s", code, h.stdout.String())
+	}
+	// Turned back, with a label that does not open.
+	if err := os.WriteFile(filepath.Join(h.store.Dir, m["photoId"].(string), m["copyId"].(string)+".label"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code := h.run("records", "rotate", "--key-file", nextFile, "--to-key", oldFile, "--json"); code != exitRefused {
+		t.Fatalf("rotate back: exit %d\n%s", code, h.stdout.String())
+	}
+	for i, keyFile := range []string{oldFile, nextFile} {
+		h.expect(exitOK, "", h.file("dog.jpg", append(append([]byte(nil), jpeg...), byte(i))), "--for", "Sam", "--key-file", keyFile)
 	}
 }
