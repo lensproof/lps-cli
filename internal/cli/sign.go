@@ -368,6 +368,10 @@ func (c *cmd) sendBilled(ctx context.Context, client api.Client, j *journal.Jour
 	if cache == nil {
 		cache, _ = c.journal(ctx) // a caller key still remembers "approved"; no folder, no memory
 	}
+	// The API keeps a key for a day, and then bills it as new, so a key this old is not sent
+	// even when nothing here saw it admitted: another run on the same file may have sent it.
+	// Round(0) makes the age wall time, because Go's monotonic clock stops while a computer sleeps.
+	tooOld := func() bool { return c.env.Now().Round(0).Sub(since) >= journal.ReuseWindow }
 	if exposed {
 		// An earlier run may have been billed for this key. An approved organization gets a
 		// free replay, but a starter workspace bills every request, so learn which this is
@@ -391,7 +395,7 @@ func (c *cmd) sendBilled(ctx context.Context, client api.Client, j *journal.Jour
 				hint("Run lps usage to see whether a starter signature was spent. If you mean to sign it again, add --new-key.")
 			f.PreviousKey = idemKey
 			return nil, f
-		case workspace == "":
+		case workspace == "" && !tooOld():
 			if j != nil {
 				j.Outcome(id, idemKey, false)
 			}
@@ -405,10 +409,6 @@ func (c *cmd) sendBilled(ctx context.Context, client api.Client, j *journal.Jour
 			return nil, f
 		}
 	}
-	// The API keeps a key for a day, and then bills it as new, so a key this old is not sent
-	// even when nothing here saw it admitted: another run on the same file may have sent it.
-	// Round(0) makes the age wall time, because Go's monotonic clock stops while a computer sleeps.
-	tooOld := func() bool { return c.env.Now().Round(0).Sub(since) >= journal.ReuseWindow }
 	// exposed also remembers that some attempt in this run may have been billed. Only the
 	// last attempt's error comes back, and a refusal there must not erase an earlier attempt.
 	client.MayRetry = func(ctx context.Context, e *api.Error) bool {
@@ -426,6 +426,18 @@ func (c *cmd) sendBilled(ctx context.Context, client api.Client, j *journal.Jour
 			workspace, _ = rememberedWorkspace(ctx, client, cache)
 		}
 		return workspace != "" && workspace != "trial"
+	}
+	// The first send too: the usage check can take long, and the computer can sleep in it.
+	if tooOld() {
+		if j != nil {
+			j.Outcome(id, idemKey, false)
+		}
+		if !exposed {
+			return nil, fail(exitTryLater, "idempotency_key_stale", "lps took this Idempotency-Key 23 hours ago or more, so it did not send it. Nothing was sent.").hint(staleRunHint)
+		}
+		f := fail(exitNeedsNewKey, "needs_new_key", "This Idempotency-Key may have been billed so long ago that the API may bill it as new, so lps did not send it. Nothing was sent.").hint(forgottenKeyHint(callerKey))
+		f.PreviousKey = idemKey
+		return nil, f
 	}
 	res, err := client.Do(ctx, req)
 	if err != nil {

@@ -500,6 +500,7 @@ between is answering. Unset `LPS_API_ORIGIN` to use the default.
 | `server_busy`, `service_unavailable`, `signing_failed`, `validation_failed`, `validation_timeout` | 6 | The API could not finish the request. Run the command again later. |
 | `unexpected_response` | 6 | The API answered, but not with something lps can use. Check `LPS_API_ORIGIN`, then run it again. |
 | `deadline_exceeded` | 6 | `--timeout` ran out first. Pass a longer one. |
+| `idempotency_key_stale` | 6 | 23 hours or more passed between lps taking the Idempotency-Key and sending it, usually because the computer slept. Nothing was sent. Run the command again. |
 | `interrupted` | 6 | You stopped the command before the API answered. The request may still be billed. |
 | `internal_error` | 1 or 6 | Exit 1 is a fault in lps. Exit 6 is a fault in the API, so try again later. |
 | `no_error_body` | 5 or 6 | The answer had no error code, so something other than the Sign API may have sent it. |
