@@ -8,9 +8,17 @@ package cli
 //   - Wrong halves fill the five places, and lps does not say that the real one was not compared.
 //   - lps says that it checked more copies than there are.
 //   - The hint names a photo id to delete that is not the one whose picture was sent.
+//   - lps copy or import joins a copy to a wrong half that came first, so the copy's own is never
+//     kept and lps trace cannot find it.
+//   - A half that the API wrote again with other bytes is kept twice.
+//   - A half kept apart is saved with Lens Proof under an id that is no organization.
 
 import (
 	"bytes"
+	"encoding/json"
+	"image"
+	"image/color"
+	stdjpeg "image/jpeg"
 	"slices"
 	"strings"
 	"testing"
@@ -96,4 +104,221 @@ func TestTraceComparesEveryPictureKeptForAPhotoKey(t *testing.T) {
 			t.Errorf("hint = %q, want %q in it", hint, want)
 		}
 	})
+}
+
+// sceneOf is a color reference picture whose pixels depend on n, as a JPEG of that quality.
+func sceneOf(n byte, width, height, quality int) []byte {
+	m := image.NewRGBA(image.Rect(0, 0, width, height))
+	for y := range height {
+		for x := range width {
+			block := byte((x/32 + y/32*8 + 1) * int(2*n+1) * 37)
+			m.Set(x, y, color.RGBA{block, byte(x), byte(y * 4), 255})
+		}
+	}
+	var b bytes.Buffer
+	if err := stdjpeg.Encode(&b, m, &stdjpeg.Options{Quality: quality}); err != nil {
+		panic(err)
+	}
+	return b.Bytes()
+}
+
+func scene(n byte) []byte { return sceneOf(n, 256, 64, 90) }
+
+// ownShot is a photo of one's own, with a picture that has pixels to compare.
+func ownShot() shot {
+	return shot{key: photoKey(), picture: scene(1), print: toward(0.95), model: "sscd-1"}
+}
+
+// copies runs lps copy of a new photo file with the photo key of the record in from, and the API
+// answers with answer, and with record when it is not nil.
+func (h *traceHarness) copies(photo, from string, answer records.Trace, record *records.Record, flags ...string) map[string]any {
+	h.t.Helper()
+	h.tr.copied = copyReply(h.t, answer, record, signedJPEG)
+	args := []string{"copy", h.file(photo, append(bytes.Clone(jpeg), photo...)), "--for", "Dana", "--photo-key-from", from, "--json"}
+	if code := h.run(append(args, flags...)...); code != exitOK {
+		h.t.Fatalf("copy: exit %d\n%s", code, h.stdout.String())
+	}
+	return h.json()
+}
+
+// finds fails unless lps trace of a picture that shows s finds the copy.
+func (h *traceHarness) finds(s shot, copied records.Trace) map[string]any {
+	h.t.Helper()
+	h.tr.shows, h.tr.matched = s.picture, copied.Name
+	m := h.expect(exitOK, "", h.suspect)
+	if m["copyId"] != copyIDOf(copied) {
+		h.t.Errorf("trace = %v", m)
+	}
+	return m
+}
+
+func TestACopyIsKeptWithItsOwnHalfBesideAnother(t *testing.T) {
+	mine := ownShot()
+	for what, c := range map[string]struct {
+		change func(s *shot)
+		flags  []string
+	}{
+		"another picture":           {change: func(s *shot) { s.picture = scene(7) }},
+		"another fingerprint":       {change: func(s *shot) { s.print = toward(0.5) }},
+		"another model":             {change: func(s *shot) { s.model = "sscd-2" }},
+		"another picture, unsealed": {change: func(s *shot) { s.picture, s.print = scene(7), toward(0) }, flags: []string{"--plain-record"}},
+	} {
+		t.Run("lps copy, after a record with "+what, func(t *testing.T) {
+			h := newTraceHarness(t)
+			wrong := mine
+			c.change(&wrong)
+			// It claims the organization that the API answers for.
+			file := h.recordFile("sender.json", h.trace(wrong, "org_01TEST"))
+			h.imports(exitOK, "", append(c.flags, file)...)
+			answer := h.trace(mine, "org_01TEST")
+			copied := h.copies("photo.jpg", file, answer, nil, c.flags...)
+			if m := h.finds(mine, answer); m["label"] != "Dana" || m["photoId"] != copied["photoId"] {
+				t.Errorf("trace = %v, copied to %v", m, copied["photoId"])
+			}
+		})
+	}
+
+	t.Run("the API's record is not joined to another picture under its id", func(t *testing.T) {
+		h := newTraceHarness(t)
+		wrong := mine
+		wrong.picture = scene(7)
+		alone, err := h.key.Seal("org_01TEST", h.trace(wrong, "org_01TEST"), true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		alone.Copy, alone.CopyID = "", ""
+		h.imports(exitOK, "", h.recordFile("sender.json", records.Export{Version: 1, Records: []records.Record{alone}, Labels: []records.Label{}}))
+		answer := h.trace(mine, "org_01TEST")
+		record, err := h.key.Seal("org_01TEST", answer, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		copied := h.copies("photo.jpg", h.recordFile("from.json", h.trace(mine, "org_SENDER")), answer, &record)
+		if copied["photoId"] != records.PhotoID(mine.key, "local") {
+			t.Errorf("copied to %v", copied["photoId"])
+		}
+		h.finds(mine, answer)
+	})
+
+	t.Run("a photo whose file was changed", func(t *testing.T) {
+		h := newTraceHarness(t)
+		first := h.trace(mine, "org_01TEST")
+		from := h.recordFile("first.json", first)
+		h.copies("photo.jpg", from, first, nil)
+		changed := mine
+		changed.picture = scene(3)
+		second := h.trace(changed, "org_01TEST")
+		h.copies("changed.jpg", from, second, nil, "--for", "Sam")
+		h.finds(changed, second)
+		h.finds(mine, first)
+	})
+
+	t.Run("one's own trace record after another's", func(t *testing.T) {
+		h := newTraceHarness(t)
+		wrong := mine
+		wrong.picture = scene(7)
+		h.imports(exitOK, "", h.recordFile("sender.json", h.trace(wrong, "org_SENDER")))
+		own := h.trace(mine, "org_01TEST")
+		h.imports(exitOK, "", "--for", "Dana", h.recordFile("own.json", own))
+		if m := h.finds(mine, own); m["label"] != "Dana" {
+			t.Errorf("trace = %v", m)
+		}
+	})
+
+	// The ids that a half is kept apart under can be taken too.
+	t.Run("after two records with this picture and another fingerprint", func(t *testing.T) {
+		h := newTraceHarness(t)
+		for i, score := range []float64{0.5, 0.2} {
+			wrong := mine
+			wrong.print = toward(score)
+			h.imports(exitOK, "", h.recordFile("sender"+string(rune('1'+i))+".json", h.trace(wrong, "org_SENDER")))
+		}
+		own := h.trace(mine, "org_01TEST")
+		h.imports(exitOK, "", h.recordFile("own.json", own))
+		h.finds(mine, own)
+	})
+}
+
+func TestOnlyTheSameHalfIsJoined(t *testing.T) {
+	mine := ownShot()
+	if again := sceneOf(1, 256, 64, 60); bytes.Equal(again, mine.picture) {
+		t.Fatal("the two qualities give the same bytes, so they prove nothing")
+	}
+	for what, c := range map[string]struct {
+		change func(s *shot)
+		joined bool
+	}{
+		"the same":                             {change: func(*shot) {}, joined: true},
+		"its picture written at quality 60":    {change: func(s *shot) { s.picture = sceneOf(1, 256, 64, 60) }, joined: true},
+		"a fingerprint with a cosine of 0.99":  {change: func(s *shot) { s.print = toward(0.90) }, joined: true},
+		"a fingerprint with a cosine of 0.97":  {change: func(s *shot) { s.print = toward(0.85) }},
+		"another model":                        {change: func(s *shot) { s.model = "sscd-2" }},
+		"another picture":                      {change: func(s *shot) { s.picture = scene(2) }},
+		"its picture in another size":          {change: func(s *shot) { s.picture = sceneOf(1, 256, 72, 90) }},
+		"a picture that differs in one corner": {change: func(s *shot) { s.picture = cornered(t, mine.picture) }},
+	} {
+		t.Run(what, func(t *testing.T) {
+			h := newTraceHarness(t)
+			h.sealed(mine, "org_01TEST", "Kim Poe")
+			next := mine
+			c.change(&next)
+			m := h.imports(exitOK, "", h.recordFile("record.json", h.trace(next, "org_01TEST")))
+			want := records.PhotoID(mine.key, "local")
+			if c.joined {
+				want = records.PhotoID(mine.key, "org_01TEST")
+			}
+			if got := listOf(t, m, "copies")[0]["photoId"]; got != want {
+				t.Errorf("kept under %v, want %s", got, want)
+			}
+		})
+	}
+}
+
+// cornered is picture with a sixteenth of it painted white.
+func cornered(t *testing.T, picture []byte) []byte {
+	t.Helper()
+	m, err := stdjpeg.Decode(bytes.NewReader(picture))
+	if err != nil {
+		t.Fatal(err)
+	}
+	painted := image.NewRGBA(m.Bounds())
+	for y := range m.Bounds().Dy() {
+		for x := range m.Bounds().Dx() {
+			painted.Set(x, y, m.At(x, y))
+			if x < 64 && y < 16 {
+				painted.Set(x, y, color.White)
+			}
+		}
+	}
+	var b bytes.Buffer
+	if err := stdjpeg.Encode(&b, painted, &stdjpeg.Options{Quality: 90}); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+func TestAHalfKeptApartIsSavedAsALocalOneIs(t *testing.T) {
+	h := newSavedHarness(t)
+	mine := ownShot()
+	first, _ := h.sealed(mine, "local", "Kim Poe")
+	other := mine
+	other.picture = scene(7)
+	second := h.trace(other, "org_SENDER")
+	m := h.imports(exitOK, "", h.recordFile("record.json", second))
+	apart := listOf(t, m, "copies")[0]["photoId"]
+	if apart == records.PhotoID(mine.key, "local") {
+		t.Fatal("the second half was not kept apart, so this proves nothing")
+	}
+	h.do(exitOK, "", "records", "save", "--org", "org_01TEST")
+	if got := h.opened(records.PhotoID(mine.key, "org_01TEST")); !slices.Equal(got, sorted(first, second.Name)) {
+		t.Errorf("saved %d copies", len(got))
+	}
+	for _, r := range h.sentTo("/v1/records") {
+		var sent records.Record
+		if json.Unmarshal(r.body, &sent) != nil || sent.OrgID != "org_01TEST" {
+			t.Errorf("sent for organization %q", sent.OrgID)
+		}
+	}
+	// The id it is kept apart under is no organization.
+	h.do(exitUsage, "usage", "records", "save", "--org", "local-0123456789abcdef")
 }

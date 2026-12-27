@@ -318,6 +318,9 @@ it is, and gets the label when it has none. The label of a copy that is kept uns
 too, also with a records key. What import cannot use it names and skips, keeps the rest, and exits
 5. A trace record file still holds its secrets unsealed, so keep it safe or delete it.
 
+A trace record can have the photo key of a photo here and another picture or fingerprint. It is
+then kept beside it under another photo id, and lps trace compares both. lps copy does the same.
+
 Import records only from someone you trust. The sender decides who a copy is said to be for, and
 someone with your public records key can seal a label for a copy that has none. Imported records
 are compared in every later trace and can push your own out of the five that are compared. lps
@@ -329,7 +332,8 @@ the file name and path kept beside it. Photos already saved with Lens Proof stay
 so keep the old key file.
 
 Saving needs your organization to have storage turned on in the developer console. A record
-sealed with the organization id "local" is sealed again for your organization as it is saved,
+sealed with the organization id "local", or one that begins "local-", is sealed again for your
+organization as it is saved,
 so it gets another photo id there, which save prints. The record here does not change. Without
 --org, save reads the organization id from GET /v1/usage; pass --org to override it or when
 talking to an older server. When the API refuses one photo, save names it, goes on with the

@@ -241,7 +241,8 @@ func runCopy(ctx context.Context, c *cmd, args []string) (map[string]any, *failu
 	// Abs fails only without a working folder, where no relative path could be written either.
 	path, _ := filepath.Abs(final)
 	details := records.Details{PhotoName: filepath.Base(input), CopyPath: path, Made: now.UTC()}
-	photoID, copyID, kept, err := keepRecord(store, key, ref, fileDigest, cf.label, details, answer)
+	// The copy is billed by now, so keeping its record is not stopped half way.
+	photoID, copyID, kept, err := keepRecord(context.WithoutCancel(ctx), store, key, ref, fileDigest, cf.label, details, answer)
 	if err != nil {
 		j.Outcome(id, true)
 		return nil, fail(exitInternal, "record_write_failed", fmt.Sprintf("The copy was made, but its trace record could not be kept, so the copy was not written: %v.", err)).
@@ -271,7 +272,7 @@ func runCopy(ctx context.Context, c *cmd, args []string) (map[string]any, *failu
 	case "plain":
 		c.say(&msg, result, "The record, the label, the photo's file name, the copy's path and the time are kept unsealed, in files only you can read.")
 	case "local":
-		why := "The record is sealed with the organization id \"local\": it traces on this computer. To save it with Lens Proof, run lps records save --org <your organization id>, which seals it for your organization as it saves it."
+		why := "The record is sealed under a local id, not under your organization: it traces on this computer. To save it with Lens Proof, run lps records save --org <your organization id>, which seals it for your organization as it saves it."
 		if !answer.hasRecord {
 			why += " Add your public key in the developer console, " + consoleURL + ", to get records sealed for your organization."
 		}
@@ -571,8 +572,8 @@ func readCopyAnswer(res *api.Response) (a copyAnswer, got formats.Format, ok boo
 
 // keepRecord keeps the record of a copy that lps copy made, the file it was made from, and who
 // it is for with its details.
-func keepRecord(store records.Store, key *records.Key, ref photoRef, digest, label string, details records.Details, a copyAnswer) (photoID, copyID, kept string, err error) {
-	photoID, kept, err = keepTrace(store, key, ref, a)
+func keepRecord(ctx context.Context, store records.Store, key *records.Key, ref photoRef, digest, label string, details records.Details, a copyAnswer) (photoID, copyID, kept string, err error) {
+	photoID, kept, err = keepTrace(ctx, store, key, ref, a)
 	if err != nil {
 		return "", "", "", err
 	}
@@ -580,26 +581,52 @@ func keepRecord(store records.Store, key *records.Key, ref photoRef, digest, lab
 }
 
 // keepTrace keeps one trace record, sealed to key or unsealed without one, and reads it back.
-// lps copy and lps records import both keep a record only through it.
-func keepTrace(store records.Store, key *records.Key, ref photoRef, a copyAnswer) (photoID, kept string, err error) {
+// lps copy and lps records import both keep a record only through it. It keeps the record with
+// its own half of the photo, beside another one when there is another.
+func keepTrace(ctx context.Context, store records.Store, key *records.Key, ref photoRef, a copyAnswer) (photoID, kept string, err error) {
 	photoKey, err := base64.StdEncoding.DecodeString(a.trace.Key)
 	if err != nil {
 		return "", "", err
 	}
+	own := traceHalf(a.trace)
 	if key == nil {
 		// A photo's file that is there stays, so it has to be of this key: before a copy is
 		// written beside it, and once it has been.
 		otherKey := errors.New("the photo is kept under this id with another key")
-		// A sealed one cannot be opened here, but its id says which key it is of.
-		sealed, err := store.SealedOf(a.trace.PhotoID, "")
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return "", "", err
+		ids := func(yield func(string) bool) {
+			if !yield(a.trace.PhotoID) {
+				return
+			}
+			for org := range orgTexts("", own.picture) {
+				if !yield(records.PhotoID(photoKey, org)) {
+					return
+				}
+			}
 		}
-		if err == nil && records.PhotoID(photoKey, sealed.OrgID) != a.trace.PhotoID {
-			return "", "", otherKey
-		}
-		if there, err := store.PlainPhotoOf(a.trace.PhotoID); err == nil && there.Key != a.trace.Key {
-			return "", "", otherKey
+		for id := range ids {
+			// A sealed one cannot be opened here, but its id says which key it is of.
+			sealed, err := store.SealedOf(id, "")
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return "", "", err
+			}
+			if err == nil && records.PhotoID(photoKey, sealed.OrgID) != id {
+				return "", "", otherKey
+			}
+			there, err := store.PlainPhotoOf(id)
+			if err == nil && there.Key != a.trace.Key {
+				return "", "", otherKey
+			}
+			if err == nil {
+				same, err := joins(ctx, store, nil, records.Entry{PhotoID: id}, own)
+				if err != nil {
+					return "", "", err
+				}
+				if !same {
+					continue
+				}
+			}
+			a.trace.PhotoID = id
+			break
 		}
 		if err := store.AddPlain(a.trace); err != nil {
 			return "", "", err
@@ -613,8 +640,8 @@ func keepTrace(store records.Store, key *records.Key, ref photoRef, a copyAnswer
 		}
 		return a.trace.PhotoID, "plain", nil
 	}
-	// Only a photo of this same key lends its organization. For any other, this copy is a first
-	// one, and its record has to carry the photo's half.
+	// Only a photo of this same key and half lends its organization. For any other, this copy is
+	// a first one, and its record has to carry the photo's half.
 	org := ""
 	for _, id := range ref.ids {
 		entries, err := store.Photo(id)
@@ -623,7 +650,14 @@ func keepTrace(store records.Store, key *records.Key, ref photoRef, a copyAnswer
 		}
 		// A plain record can lie under the same id, so the sealed one is looked for.
 		i := slices.IndexFunc(entries, func(e records.Entry) bool { return e.Sealed })
-		if i >= 0 && records.PhotoID(photoKey, entries[i].Photo.OrgID) == id {
+		if i < 0 || records.PhotoID(photoKey, entries[i].Photo.OrgID) != id {
+			continue
+		}
+		same, err := joins(ctx, store, key, entries[i], own)
+		if err != nil {
+			return "", "", err
+		}
+		if same {
 			org = entries[i].Photo.OrgID
 			break
 		}
@@ -638,17 +672,38 @@ func keepTrace(store records.Store, key *records.Key, ref photoRef, a copyAnswer
 	if have || org == "" {
 		record, usable = usableRecord(key, org, a)
 	}
-	kept = "sealed"
-	if !usable {
-		if org == "" {
-			org = localOrg
+	if !have {
+		if usable {
+			org = record.OrgID
 		}
+		// Another half can be kept under the id this record would get.
+		for text := range orgTexts(org, own.picture) {
+			there := records.Entry{PhotoID: records.PhotoID(photoKey, text), Sealed: true}
+			there.Photo, err = store.SealedOf(there.PhotoID, "")
+			taken := !errors.Is(err, fs.ErrNotExist)
+			if taken {
+				if err != nil {
+					return "", "", err
+				}
+				if have, err = joins(ctx, store, key, there, own); err != nil {
+					return "", "", err
+				}
+			}
+			if !taken || have {
+				usable = usable && text == org
+				org = text
+				break
+			}
+		}
+	}
+	if !usable {
 		if record, err = key.Seal(org, a.trace, !have); err != nil {
 			return "", "", err
 		}
-		if org == localOrg {
-			kept = "local"
-		}
+	}
+	kept = "sealed"
+	if isLocal(record.OrgID) {
+		kept = "local"
 	}
 	if err := store.Add(record); err != nil {
 		return "", "", err

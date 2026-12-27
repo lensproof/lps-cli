@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
 	"image/color"
 	stdjpeg "image/jpeg"
 	"io"
@@ -231,7 +232,7 @@ func (im *importer) file(ctx context.Context, path string) *failure {
 		im.skip(path, unreadable(err))
 		return nil
 	case export == nil:
-		return im.trace(path, record)
+		return im.trace(ctx, path, record)
 	}
 	defer export.Close()
 	return im.export(ctx, path, export)
@@ -256,7 +257,8 @@ func traceRecord(data []byte) (records.Trace, error) {
 	switch {
 	case !records.IsID(t.PhotoID):
 		return t.Trace, errors.New("the trace record's photoId is missing or not as the API writes it")
-	case !usablePicture(picture):
+	}
+	if _, ok := usablePicture(picture); !ok {
 		return t.Trace, errors.New("the trace record's picture is not a JPEG that lps trace can send")
 	}
 	return t.Trace, nil
@@ -271,24 +273,24 @@ const (
 	minLongSide, maxLongSide = 256, 4096
 )
 
-// usablePicture says whether data is a reference picture that lps trace can send. One that it
-// cannot would make every trace that compares it fail.
-func usablePicture(data []byte) bool {
+// usablePicture decodes a reference picture that lps trace can send, and ok is false for any
+// other. One that it cannot send would make every trace that compares it fail.
+func usablePicture(data []byte) (m image.Image, ok bool) {
 	if len(data) > maxPictureBytes {
-		return false
+		return nil, false
 	}
 	size, err := stdjpeg.DecodeConfig(bytes.NewReader(data))
 	if err != nil || size.ColorModel != color.YCbCrModel && size.ColorModel != color.GrayModel {
-		return false
+		return nil, false
 	}
 	if long := max(size.Width, size.Height); min(size.Width, size.Height) < minShortSide || long < minLongSide || long > maxLongSide {
-		return false
+		return nil, false
 	}
-	_, err = stdjpeg.Decode(bytes.NewReader(data))
-	return err == nil
+	m, err = stdjpeg.Decode(bytes.NewReader(data))
+	return m, err == nil
 }
 
-func (im *importer) trace(path string, data []byte) *failure {
+func (im *importer) trace(ctx context.Context, path string, data []byte) *failure {
 	t, err := traceRecord(data)
 	if err != nil {
 		im.skip(path, unreadable(err))
@@ -326,8 +328,11 @@ func (im *importer) trace(path string, data []byte) *failure {
 		return nil
 	}
 
-	photoID, _, err := keepTrace(im.store, im.key, ref, copyAnswer{trace: t, copyID: copyID})
+	photoID, _, err := keepTrace(ctx, im.store, im.key, ref, copyAnswer{trace: t, copyID: copyID})
 	if err != nil {
+		if f := importStopped(ctx); f != nil {
+			return f
+		}
 		im.skip(path, notKept("record", err))
 		return nil
 	}
@@ -570,7 +575,7 @@ func (im *importer) keepPhoto(rec records.Record) *failure {
 	if photoKey == nil {
 		return errUnmarked
 	}
-	if !usablePicture(picture) {
+	if _, ok := usablePicture(picture); !ok {
 		return fail(exitRefused, "record_unreadable", "Its picture is not a JPEG that lps trace can send, so it was not imported.")
 	}
 	switch _, err := im.store.SealedOf(rec.PhotoID, ""); {

@@ -96,7 +96,7 @@ type upload struct {
 }
 
 func sealedLocally(e records.Entry) bool {
-	return e.Sealed && e.CopyID != "" && e.Record.OrgID == localOrg
+	return e.Sealed && e.CopyID != "" && isLocal(e.Record.OrgID)
 }
 
 // openedLocal is a "local"-sealed entry whose trace has already been opened on disk, before
@@ -263,7 +263,7 @@ func (c *cmd) inferOrg(ctx context.Context, client *api.Client) (string, *failur
 }
 
 func (c *cmd) recordsSave(ctx context.Context, rf recordsFlags, store records.Store) (map[string]any, *failure) {
-	if rf.org == localOrg || strings.Contains(rf.org, "|") {
+	if isLocal(rf.org) || strings.Contains(rf.org, "|") {
 		return nil, fail(exitUsage, "usage", fmt.Sprintf("--org %q is not an organization id.", rf.org)).hint("Pass the id of the organization your API key belongs to.")
 	}
 	entries, err := store.List()

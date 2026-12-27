@@ -1,0 +1,106 @@
+package cli
+
+// A photo's half is its reference picture and fingerprint. Every copy of one photo key has the
+// same one, so a copy joins a kept half only when it is that half: a record with the right key
+// and a wrong half would otherwise stand in for the real one. Where two differ, both are kept,
+// under two photo ids, and lps trace compares both.
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	hexenc "encoding/hex"
+	"encoding/json"
+	"image"
+	"image/draw"
+	"iter"
+	"strconv"
+	"strings"
+
+	"github.com/lensproof/lps-cli/internal/records"
+)
+
+const (
+	// samePrint is the least cosine of two fingerprints of one picture.
+	samePrint = 0.98
+	// samePixelDiff is the most that the color channels of one picture differ on average, of 255,
+	// when the API writes it again with other bytes.
+	samePixelDiff = 4
+)
+
+// isLocal says whether org is not an organization's id: "local", or the text that a half is kept
+// under beside another one of the same photo key.
+func isLocal(org string) bool { return org == localOrg || strings.HasPrefix(org, localOrg+"-") }
+
+// orgTexts is the organization texts to keep a half under, in the order they are tried: org when
+// one is known, then "local", and then texts named for the picture.
+func orgTexts(org string, picture []byte) iter.Seq[string] {
+	sum := sha256.Sum256(picture)
+	aside := localOrg + "-" + hexenc.EncodeToString(sum[:8])
+	return func(yield func(string) bool) {
+		if org != "" && org != localOrg && !yield(org) {
+			return
+		}
+		if !yield(localOrg) || !yield(aside) {
+			return
+		}
+		for n := 2; yield(aside + "-" + strconv.Itoa(n)); n++ {
+		}
+	}
+}
+
+// traceHalf is the half that a trace record holds.
+func traceHalf(t records.Trace) photoPrint {
+	// What does not decode is left empty, and is no kept half's equal.
+	half := photoPrint{model: t.FingerprintModel}
+	half.picture, _ = base64.StdEncoding.DecodeString(t.Picture)
+	_ = json.Unmarshal(t.Fingerprint, &half.numbers)
+	return half
+}
+
+// joins says whether a copy whose half is own goes with the half kept at e. It does when the two
+// are one. It also does when the kept one does not open, so that reading the copy back refuses it
+// instead of putting the copy elsewhere.
+func joins(ctx context.Context, store records.Store, key *records.Key, e records.Entry, own photoPrint) (bool, error) {
+	_, kept, err := openPrint(store, key, e)
+	if err != nil {
+		return true, nil
+	}
+	return sameHalf(ctx, kept, own)
+}
+
+// sameHalf says whether a and b are one half. Its error is that ctx ended.
+func sameHalf(ctx context.Context, a, b photoPrint) (bool, error) {
+	if a.model != b.model || len(a.numbers) != len(b.numbers) {
+		return false, nil
+	}
+	if c, ok := cosine(a.numbers, b.numbers); !ok || c < samePrint {
+		return false, nil
+	}
+	if bytes.Equal(a.picture, b.picture) {
+		return true, nil
+	}
+	var pixels [2]*image.RGBA
+	for i, data := range [][]byte{a.picture, b.picture} {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		m, ok := usablePicture(data)
+		if !ok {
+			return false, nil
+		}
+		pixels[i] = image.NewRGBA(image.Rect(0, 0, m.Bounds().Dx(), m.Bounds().Dy()))
+		draw.Draw(pixels[i], pixels[i].Rect, m, m.Bounds().Min, draw.Src)
+	}
+	if pixels[0].Rect != pixels[1].Rect {
+		return false, nil
+	}
+	sum := 0
+	for i, v := range pixels[0].Pix {
+		d := int(v) - int(pixels[1].Pix[i])
+		sum += max(d, -d)
+	}
+	// Alpha is 255 in both, so the sum is that of the three color channels.
+	return sum <= samePixelDiff*3*pixels[0].Rect.Dx()*pixels[0].Rect.Dy(), nil
+}

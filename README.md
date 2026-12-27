@@ -124,6 +124,9 @@ it has none. The label of a copy that is kept unsealed is unsealed too, also wit
 file or a record that it cannot use is named and skipped, the rest are kept, and it exits `5`.
 Running the same command again is safe.
 
+A trace record can have the photo key of a photo here and another picture or fingerprint. It is then
+kept beside it under another photo id, and `lps trace` compares both. `lps copy` does the same.
+
 Import records only from someone you trust. The sender decides who a copy is said to be for, and
 someone with your public records key can seal a label for a copy that has none. Imported records are
 compared in every later `lps trace` and can push your own out of the five that are compared.
