@@ -14,6 +14,7 @@ package cli
 //     imported copies that cannot be found.
 //   - A half that the API wrote again with other bytes is kept twice.
 //   - A half kept apart is saved with Lens Proof under an id that is no organization.
+//   - A half kept apart is lost or joined by a rotation, or by an export and an import.
 //   - lps copy does not see who a copy kept apart is for, and bills that label again.
 //   - A damaged record of another photo stops lps copy while it looks for the copies kept apart.
 //   - A photo of an export is kept with no copy, where it can stand in for one that comes later,
@@ -312,6 +313,36 @@ func TestTheAdviceToDeleteAndImportSaysHowToKeepThePhotoKey(t *testing.T) {
 	if _, hint := failureOf(m); errCode(m) != "photo_key_conflict" || !strings.Contains(hint, keepTheKey) {
 		t.Errorf("%v", m)
 	}
+}
+
+func TestAHalfKeptApartStaysThroughARotationAnExportAndAnImport(t *testing.T) {
+	h := newSavedHarness(t)
+	mine := ownShot()
+	wrong := mine
+	wrong.picture = scene(7)
+	first, second := h.trace(wrong, "org_SENDER"), h.trace(mine, "org_SENDER")
+	ids := []string{}
+	for i, record := range []records.Trace{first, second} {
+		m := h.imports(exitOK, "", h.recordFile("record"+string(rune('1'+i))+".json", record))
+		ids = append(ids, listOf(t, m, "copies")[0]["photoId"].(string))
+	}
+	if ids[0] == ids[1] {
+		t.Fatal("the second half was not kept apart, so this proves nothing")
+	}
+
+	next := filepath.Join(h.dir, "next-key.pem")
+	newKeyFile(t, next)
+	h.do(exitOK, "", "records", "rotate", "--to-key", next)
+	h.vars["LPS_RECORDS_KEY"] = next
+	export := filepath.Join(h.dir, "export.json")
+	h.do(exitOK, "", "records", "export", "-o", export)
+	for _, id := range ids {
+		h.do(exitOK, "", "records", "delete", id, "--yes")
+	}
+	h.do(exitOK, "", "records", "import", export)
+
+	h.finds(wrong, first)
+	h.finds(mine, second)
 }
 
 func TestCopyCountsTheLabelOfACopyKeptApart(t *testing.T) {
