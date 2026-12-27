@@ -8,6 +8,7 @@ package journal
 //   - Both have one key, and only the entry that gives way was billed. A refusal then says that the key
 //     never was, and it is sent again when the API has forgotten it.
 //   - Both have one key, and the later first send stays, so a key that is too old is sent.
+//   - The send of the entry that gave way ends later, and that is not recorded.
 // And two ways a fix can cost the user something: a key with a free replay gives way to one without,
 // or a key that was given up with --new-key comes back.
 
@@ -16,6 +17,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -129,6 +131,47 @@ func TestANewKeyGivesUpEveryOtherOne(t *testing.T) {
 	}
 }
 
+// Both runs are still at work when their entries become one, and the one that gave way ends first.
+func TestTheEndOfASendThatGaveWayIsRecorded(t *testing.T) {
+	j, _, _, there, here := inBoth(t, false)
+	outcome(t, j, there, false) // so neither key was billed
+	outcome(t, j, here, false)
+	if l := acquire(t, j, "f"); l.Key != here || l.Exposed {
+		t.Errorf("refused: %+v, want key %s, never sent", l, here)
+	}
+
+	j, _, _, there, here = inBoth(t, false)
+	if err := j.DeliveredCopy("f", there, "c1", "/copy.jpg", false); err != nil {
+		t.Fatal(err)
+	}
+	outcome(t, j, here, false)
+	asks(t, j, "f", there) // a copy that was delivered is not made again
+
+	// With one key, the send that ended says so on the entry that gives way.
+	for what, delivered := range map[string]func(old *Journal, key string) error{
+		"a starter workspace pays for each request": func(old *Journal, key string) error { return old.Delivered("f", key, "/out.jpg", true) },
+		"a copy that was delivered is not made again": func(old *Journal, key string) error {
+			return old.DeliveredCopy("f", key, "c1", "/copy.jpg", false)
+		},
+	} {
+		t.Run(what, func(t *testing.T) {
+			j, c, dir := open(t)
+			old, was := oldFolder(t, c)
+			key := acquire(t, old, "f").Key
+			if err := delivered(old, key); err != nil {
+				t.Fatal(err)
+			}
+			c.now = c.now.Add(time.Second)
+			if err := write(filepath.Join(dir, "f.json"), entry{Key: key, PendingAt: c.now, TouchedAt: c.now}, false); err != nil {
+				t.Fatal(err)
+			}
+			takeOver(t, j, was)
+			outcome(t, j, key, true)
+			asks(t, j, "f", key)
+		})
+	}
+}
+
 // A move that was stopped before it removed the old entry reads it again.
 func TestAnEntryThatIsMovedTwiceCountsOnce(t *testing.T) {
 	j, c, _ := open(t)
@@ -176,9 +219,6 @@ func TestARefusedCopyLeavesTheKeyThatMayBeBilled(t *testing.T) {
 		t.Fatal(err)
 	}
 	unlock()
-	if err := j.Outcome(id, here.Key, false); err != nil {
-		t.Fatal(err)
-	}
 	if names, _ := filepath.Glob(filepath.Join(dir, "*.json")); len(names) != 1 {
 		t.Errorf("%d entries for one copy", len(names))
 	}
@@ -186,7 +226,78 @@ func TestARefusedCopyLeavesTheKeyThatMayBeBilled(t *testing.T) {
 	if _, err := j.Reseal(context.Background(), testKey("k1"), testKey("k2")); err != nil {
 		t.Fatal(err)
 	}
+	if raw, err := os.ReadFile(filepath.Join(dir, id+".json")); err != nil || strings.Contains(string(raw), "k1:") {
+		t.Errorf("a name is still sealed to the old key: %s %v", raw, err)
+	}
+	if err := j.Outcome(id, here.Key, false); err != nil {
+		t.Fatal(err)
+	}
 	if _, l, err := acquireCopy(j, dana.with(testKey("k2")), false, false); err != nil || l.Key != there.Key || !l.Exposed {
 		t.Errorf("%+v %v, want key %s", l, err, there.Key)
+	}
+}
+
+func TestAnEntryWithADamagedOtherIsDamaged(t *testing.T) {
+	if _, err := parse([]byte(`{"idempotencyKey":"a","others":[{}]}`)); !errors.Is(err, errCorrupt) {
+		t.Error(err)
+	}
+}
+
+// Three keys for one copy. In whichever order the entries are found, a refusal leads to the next one.
+func TestEveryKeyThatMayBeBilledIsKept(t *testing.T) {
+	for what, names := range map[string][]string{"newest first": {"photo-1", "photo-2", "photo-3"}, "newest last": {"photo-3", "photo-2", "photo-1"}} {
+		t.Run(what, func(t *testing.T) {
+			j, _, dir := open(t)
+			keys := []string{"newest", "middle", "oldest"}
+			for i, name := range names {
+				at := t0.Add(-time.Duration(i) * time.Minute)
+				e := entry{Key: keys[i], PendingAt: at, TouchedAt: at}
+				dana.mark(&e)
+				if err := write(filepath.Join(dir, name+".json"), e, false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, key := range keys {
+				id, l, err := acquireCopy(j, dana, false, false)
+				if err != nil || l.Key != key || !l.Exposed {
+					t.Fatalf("%+v %v, want key %s", l, err, key)
+				}
+				// As if no send of this key had been admitted, so that the next key shows.
+				if err := j.update(id, key, true, func(e *entry) { e.PendingAt, e.ExposedAt = time.Time{}, time.Time{} }); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+// The send that gave way can end last, and its key is then the newest. The next move puts it first,
+// and the entry still has to say which copy it is for.
+func TestAKeyThatComesBackInAMoveIsStillForItsCopy(t *testing.T) {
+	j, c, dir := open(t)
+	_, was := oldFolder(t, c)
+	put := func(folder, key string) {
+		t.Helper()
+		e := entry{Key: key, PendingAt: c.now, TouchedAt: c.now}
+		dana.mark(&e)
+		if err := errors.Join(os.MkdirAll(folder, 0o700), write(filepath.Join(folder, "photo-1.json"), e, false)); err != nil {
+			t.Fatal(err)
+		}
+		c.now = c.now.Add(time.Second)
+	}
+	put(was, "first")
+	put(dir, "second")
+	takeOver(t, j, was)
+	// The records have a new key by then, and an old lps still seals to the one before.
+	if _, err := j.Reseal(context.Background(), testKey("k1"), testKey("k2")); err != nil {
+		t.Fatal(err)
+	}
+	put(was, "third")
+	if err := j.Outcome("photo-1", "first", true); err != nil {
+		t.Fatal(err)
+	}
+	takeOver(t, j, was)
+	if _, l, err := acquireCopy(j, dana.with(testKey("k2")), false, false); err != nil || l.Key != "first" {
+		t.Errorf("%+v %v, want the key first", l, err)
 	}
 }

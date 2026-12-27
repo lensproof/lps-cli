@@ -75,6 +75,61 @@ func (e entry) before(other entry) bool {
 	return !e.DeliveredAt.IsZero() // of the same moment, the one that sends nothing
 }
 
+// merge makes one entry of two for the same file or copy, where a is the one in the state folder when
+// b comes from the old one. The one that counts stays, and nothing
+// that a send left in the other one is lost: a later refusal of the first must not make a file that
+// was billed look like one that never was.
+func merge(a, b entry) entry {
+	var all []entry
+	for _, e := range slices.Concat([]entry{a, b}, a.Others, b.Others) {
+		e.Others = nil
+		if i := slices.IndexFunc(all, func(o entry) bool { return o.Key == e.Key }); i < 0 {
+			all = append(all, e)
+		} else if e.before(all[i]) {
+			all[i] = e.with(all[i])
+		} else {
+			all[i] = all[i].with(e)
+		}
+	}
+	slices.SortStableFunc(all, func(x, y entry) int {
+		switch first, second := x.before(y), y.before(x); {
+		case first && !second:
+			return -1
+		case second && !first:
+			return 1
+		}
+		return 0
+	})
+	top := all[0]
+	if top.Copy == "" { // it was one of the Others
+		top.Copy, top.KeyID = a.Copy, a.KeyID
+	}
+	for _, e := range all[1:] {
+		if e.sent() {
+			e.Copy, e.KeyID = "", ""
+			top.Others = append(top.Others, e)
+		}
+	}
+	return top
+}
+
+// with adds what other, an entry with the same key that gives way to e, knows of its sends.
+func (e entry) with(other entry) entry {
+	if !other.sent() {
+		return e
+	}
+	for _, at := range []time.Time{e.PendingAt, other.PendingAt, other.ExposedAt} {
+		if !at.IsZero() && (e.ExposedAt.IsZero() || at.Before(e.ExposedAt)) {
+			e.ExposedAt = at
+		}
+	}
+	if e.DeliveredAt.IsZero() {
+		e.DeliveredAt, e.Output, e.Once, e.CopyID = other.DeliveredAt, other.Output, other.Once, other.CopyID
+	}
+	e.Starter = e.Starter || other.Starter
+	return e
+}
+
 // lockCopies keeps other runs from writing an entry until unlock is called. It is the lock for
 // every entry, not only for the copies it is named for. An older lps takes the same file, for
 // copies only.
@@ -147,10 +202,12 @@ func (j *Journal) FindCopy(ctx context.Context, c Copy, recorded func(copyID str
 			unclear = &NeedsNewKeyError{Corrupt: true, File: path}
 		case err != nil:
 			return "", unlock, err
-		case yes && (len(mine) == 0 || e.before(best)):
-			best, mine = e, slices.Insert(mine, 0, name)
+		case yes && len(mine) == 0:
+			best, mine = e, []string{name}
+		case yes && e.before(best):
+			best, mine = merge(e, best), slices.Insert(mine, 0, name)
 		case yes:
-			mine = append(mine, name)
+			best, mine = merge(best, e), append(mine, name)
 		case known && cmp.Or(bare, open) == plain && e.sent():
 			e.settle()
 			unclear = &NeedsNewKeyError{Key: e.Key, OtherPhotoKey: true, Given: bare != "", Reusable: j.now().Sub(e.ExposedAt) < ReuseWindow, Delivered: !e.DeliveredAt.IsZero(), Output: e.Output, FirstSentAt: e.ExposedAt}
@@ -166,6 +223,12 @@ func (j *Journal) FindCopy(ctx context.Context, c Copy, recorded func(copyID str
 	id = c.Photo + "-" + NewKey()
 	if len(mine) > 0 && mine[0] != c.Open {
 		id, mine = mine[0], mine[1:]
+		if len(mine) > 0 {
+			c.mark(&best)
+			if err := write(filepath.Join(j.dir, id+".json"), best, true); err != nil {
+				return "", unlock, err
+			}
+		}
 	} else if len(mine) > 0 {
 		c.mark(&best)
 		if err := write(filepath.Join(j.dir, id+".json"), best, false); err != nil {

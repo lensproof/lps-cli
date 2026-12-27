@@ -3,6 +3,7 @@ package journal
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -134,7 +135,7 @@ func (j *Journal) takeAll(was string) (more bool, err error) {
 	return more, nil
 }
 
-// take puts the file at from at to as well. When to exists, the one that counts stays there.
+// take puts the file at from at to as well. When to exists, the two entries become one there.
 func (j *Journal) take(from, to string) error {
 	if os.Link(from, to) == nil {
 		return nil
@@ -170,10 +171,11 @@ func (j *Journal) take(from, to string) error {
 	if err != nil {
 		return damaged(to, from)
 	}
-	if !there.before(here) {
-		return nil
+	merged, err := json.Marshal(merge(here, there))
+	if err != nil || bytes.Equal(merged, rawHere) {
+		return err
 	}
-	return writeRaw(to, raw, true)
+	return writeRaw(to, merged, true)
 }
 
 // damaged keeps both entries: nobody can tell what the damaged one said, and the other one may

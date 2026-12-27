@@ -28,6 +28,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 )
@@ -116,6 +117,9 @@ type entry struct {
 	KeyID     string    `json:"recordsKeyId,omitempty"`
 	CopyID    string    `json:"copyId,omitempty"` // of the copy that was delivered
 	TouchedAt time.Time `json:"touchedAt"`
+	// Others are sent entries with other keys that gave way to this one, the one that counts first.
+	// They have no Copy, which is the same as here.
+	Others []entry `json:"others,omitempty"`
 }
 
 // settle folds a send with no recorded outcome into ExposedAt.
@@ -387,10 +391,11 @@ func (j *Journal) lockSoon(ctx context.Context) (unlock func(), err error) {
 	return j.lockCopies(ctx)
 }
 
-// update applies change to id's entry under the lock, while the entry still holds key. --new-key
-// and --new-copy in another run replace the entry, and what happened to the old key says nothing
-// about the new one. When the lock is not free in time, keep says to write the change all the
-// same, so that the end of a send is not lost. That is for a change that says the key may have
+// update applies change to id's entry under the lock, while the entry or one of its Others still
+// holds key. When a refusal leaves the entry with no send, the first of the Others takes its place.
+// --new-key and --new-copy in another run replace the entry, and what happened to the old key says
+// nothing about the new one. When the lock is not free in time, keep says to write the change all
+// the same, so that the end of a send is not lost. That is for a change that says the key may have
 // been billed: written over another run's change, the entry still says so.
 func (j *Journal) update(id, key string, keep bool, change func(*entry)) error {
 	path, err := j.path(id)
@@ -404,11 +409,23 @@ func (j *Journal) update(id, key string, keep bool, change func(*entry)) error {
 		return err
 	}
 	e, err := read(path)
-	if err != nil || e.Key != key {
+	if err != nil {
 		return err
 	}
-	change(&e)
-	e.TouchedAt = j.now().UTC()
+	at := &e
+	if i := slices.IndexFunc(e.Others, func(o entry) bool { return o.Key == key }); i >= 0 {
+		at = &e.Others[i]
+	} else if e.Key != key {
+		return nil
+	}
+	change(at)
+	at.TouchedAt = j.now().UTC()
+	e.Others = slices.DeleteFunc(e.Others, func(o entry) bool { return !o.sent() })
+	if !e.sent() && len(e.Others) > 0 {
+		next := e.Others[0]
+		next.Copy, next.KeyID, next.Others = e.Copy, e.KeyID, e.Others[1:]
+		e = next
+	}
 	return write(path, e, true)
 }
 
@@ -433,7 +450,7 @@ func read(path string) (entry, error) {
 
 func parse(raw []byte) (entry, error) {
 	var e entry
-	if err := json.Unmarshal(raw, &e); err != nil || e.Key == "" {
+	if err := json.Unmarshal(raw, &e); err != nil || e.Key == "" || slices.ContainsFunc(e.Others, func(o entry) bool { return o.Key == "" }) {
 		return entry{}, errCorrupt
 	}
 	return e, nil
