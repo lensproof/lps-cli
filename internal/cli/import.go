@@ -483,6 +483,11 @@ func (im *importer) keepCopy(rec records.Record, photoKeys map[string][]byte, fa
 	if _, err := records.OpenCopy(photoKey, rec); err != nil {
 		return false, openFailure(err)
 	}
+	// A copy sealed for another organization than its photo's opens by itself, and not for
+	// lps trace. The photo's id says which organization that is.
+	if records.PhotoID(photoKey, rec.OrgID) != rec.PhotoID {
+		return false, openFailure(records.ErrDoesNotOpen)
+	}
 	switch there, err := im.store.SealedOf(rec.PhotoID, rec.CopyID); {
 	case errors.Is(err, fs.ErrNotExist):
 		if err := im.store.Add(records.Record{Version: rec.Version, OrgID: rec.OrgID, PhotoID: rec.PhotoID, CopyID: rec.CopyID, Copy: rec.Copy}); err != nil {

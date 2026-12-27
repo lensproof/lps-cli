@@ -20,6 +20,10 @@ package cli
 
 import (
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/hkdf"
+	"crypto/sha512"
 	"encoding/base64"
 	hexenc "encoding/hex"
 	"encoding/json"
@@ -950,6 +954,45 @@ func TestImportSkipsWhatAnExportHoldsThatItCannotUse(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("a copy of another organization than its photo", func(t *testing.T) {
+		h := newTraceHarness(t)
+		export, kept := h.exportOf(h.key, a)
+		r := &export.Records[copyOf(export, kept[0])]
+		name, err := records.OpenCopy(a.key, *r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Sealed as lps seals a copy, for another organization and this photo's id.
+		r.OrgID = "org_other"
+		secret, err := hkdf.Key(sha512.New384, a.key, []byte(r.OrgID+"|"+r.CopyID), "lens-proof-copy-key-v1", 32)
+		if err != nil {
+			t.Fatal(err)
+		}
+		block, err := aes.NewCipher(secret)
+		if err != nil {
+			t.Fatal(err)
+		}
+		aead, err := cipher.NewGCMWithRandomNonce(block)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := hexenc.DecodeString(name)
+		r.Copy = base64.StdEncoding.EncodeToString(aead.Seal(nil, nil, raw,
+			[]byte("lens-proof-record-v1|"+r.OrgID+"|"+r.PhotoID+"|copy:"+r.CopyID)))
+		if got, err := records.OpenCopy(a.key, *r); err != nil || got != name {
+			t.Fatal("the forged copy does not open by itself, so this proves nothing:", err)
+		}
+		m := h.imports(exitRefused, "record_does_not_open", h.recordFile("export.json", export))
+		if tally(t, m) != [4]int{0, 0, 0, 1} {
+			t.Errorf("%v", m)
+		}
+		for _, e := range h.entries() {
+			if e.CopyID != "" {
+				t.Error("kept a copy that lps trace cannot open")
+			}
+		}
+	})
 
 	t.Run("a file of a later version, and a damaged one", func(t *testing.T) {
 		h := newTraceHarness(t)
