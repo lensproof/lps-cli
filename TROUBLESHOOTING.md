@@ -289,8 +289,9 @@ made small. lps says why it read no mark. With `--json`, `reason` is one of thes
 - `no_mark`: the picture looks like one of your photos, but no copy's mark could be read. lps names
   that photo by its `photoId`, and by its file name when lps copy kept it. It is not a match.
 - `no_lookalike`: none of the photos compared looks like the picture.
-- `not_compared`: none of the records could be compared with the picture. Each one that lps could
-  open was made with another fingerprint model.
+- `not_compared`: not everything was compared. Either none of the records could be compared with
+  the picture, because each one that lps could open was made with another fingerprint model. Or
+  more photos looked like the picture than the five lps compares.
 
 Before you stop looking:
 
@@ -298,6 +299,10 @@ Before you stop looking:
 - Look at what was compared. lps says how many copies it checked, how many records it could not open
   (`recordsNotOpened`), and how many were made with another fingerprint model
   (`recordsSkippedForModel`).
+- When an answer is not a match, lps also says how many photos looked like the picture and were not
+  compared (`photosNotCompared`). Records imported from others can take up the five places. To
+  compare your own only, import just their record files into a new folder named by
+  `LPS_RECORDS_DIR`, and trace again.
 - Add `--remote` if copies were made on another computer and saved with Lens Proof.
 - For copies made in the Sign console, or on another computer and not saved, read their record
   files in with `lps records import <file>`.

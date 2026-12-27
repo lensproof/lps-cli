@@ -18,6 +18,7 @@ import (
 	"io"
 	"log"
 	"maps"
+	"math"
 	"mime/multipart"
 	"net/textproto"
 	"os"
@@ -349,6 +350,24 @@ type lookalike struct {
 	score   float64
 }
 
+// cosine is how alike the directions of two fingerprints of one length are, from -1 to 1. Their
+// sizes do not count, or an imported record with huge numbers would score above every real one.
+// Each is divided by its largest number first, so that no square overflows or vanishes. ok is
+// false for a fingerprint that is all zeros.
+func cosine(a, b []float64) (c float64, ok bool) {
+	var largestA, largestB float64
+	for i := range a {
+		largestA, largestB = max(largestA, math.Abs(a[i])), max(largestB, math.Abs(b[i]))
+	}
+	var dot, aa, bb float64
+	for i := range a {
+		x, y := a[i]/largestA, b[i]/largestB
+		dot, aa, bb = dot+x*y, aa+x*x, bb+y*y
+	}
+	c = dot / math.Sqrt(aa*bb)
+	return c, !math.IsNaN(c) && !math.IsInf(c, 0)
+}
+
 // shortlist scores each photo by its best fingerprint against any region of the picture, drops
 // those under matchFloor, and puts the best first. compared says whether any photo had a
 // fingerprint that can be compared. skipped counts the copies of photos with none, and one for
@@ -361,11 +380,8 @@ func shortlist(photos []*tracedPhoto, model string, regions [][]float64) (best [
 				if fp.model != model || len(fp.numbers) != len(region) {
 					continue
 				}
-				score := 0.0
-				for i, n := range region {
-					score += n * fp.numbers[i]
-				}
-				if !scored || score > l.score {
+				score, ok := cosine(region, fp.numbers)
+				if ok && (!scored || score > l.score) {
 					l.score, l.picture, scored = score, fp.picture, true
 				}
 			}
@@ -374,7 +390,7 @@ func shortlist(photos []*tracedPhoto, model string, regions [][]float64) (best [
 		switch {
 		case !scored:
 			skipped += max(len(p.copies), 1)
-		case l.score >= matchFloor:
+		case l.score >= matchFloor-1e-12: // a cosine of exactly the floor can come out one bit under
 			best = append(best, l)
 		}
 	}
@@ -382,16 +398,17 @@ func shortlist(photos []*tracedPhoto, model string, regions [][]float64) (best [
 	return best, compared, skipped
 }
 
-// candidates is the five best of the photos ranked. A photo that is only saved has no picture
-// here, so it is read first, and one that cannot be used gives its place to the next.
-func (c *cmd) candidates(ctx context.Context, client *api.Client, key *records.Key, kept *keptPhotos, ranked []lookalike) (best []lookalike, f *failure) {
-	for _, l := range ranked {
+// candidates is the five best of the photos ranked, and how many were left out because there
+// were five already. A photo that is only saved has no picture here, so it is read first, and one
+// that cannot be used gives its place to the next.
+func (c *cmd) candidates(ctx context.Context, client *api.Client, key *records.Key, kept *keptPhotos, ranked []lookalike) (best []lookalike, left int, f *failure) {
+	for i, l := range ranked {
 		if len(best) == maxReferences {
-			break
+			return best, len(ranked) - i, nil
 		}
 		if l.photo.key == nil {
 			if f := c.fetchSaved(ctx, client, key, kept, l.photo); f != nil {
-				return nil, f
+				return nil, 0, f
 			}
 			if len(l.photo.copies) == 0 {
 				continue
@@ -400,7 +417,7 @@ func (c *cmd) candidates(ctx context.Context, client *api.Client, key *records.K
 		}
 		best = append(best, l)
 	}
-	return best, nil
+	return best, 0, nil
 }
 
 type formPart struct {
@@ -476,6 +493,9 @@ type finding struct {
 	// is whether any kept fingerprint could be compared with the picture.
 	alike    *tracedPhoto
 	compared bool
+	// uncompared is how many photos looked enough like the picture to compare and were not,
+	// because lps compares at most maxReferences.
+	uncompared int
 }
 
 // reason is why no mark was read, for a none.
@@ -483,7 +503,7 @@ func (f finding) reason() reason {
 	switch {
 	case f.alike != nil:
 		return reasonNoMark
-	case !f.compared:
+	case !f.compared, f.uncompared > 0:
 		return reasonNotCompared
 	}
 	return reasonNoLookalike
@@ -522,8 +542,8 @@ func (c *cmd) traceOnline(ctx context.Context, client *api.Client, picture []byt
 	}
 	var ranked []lookalike
 	ranked, out.compared, skipped = shortlist(kept.photos, report.Model, regions)
-	best, f := c.candidates(ctx, client, key, kept, ranked)
-	if f != nil {
+	var best []lookalike
+	if best, out.uncompared, f = c.candidates(ctx, client, key, kept, ranked); f != nil {
 		return out, skipped, f
 	}
 
@@ -746,6 +766,9 @@ func (c *cmd) traceResult(input string, picture []byte, key *records.Key, kept *
 		why = found.reason()
 		result["reason"] = why
 		line := reasons[why].line
+		if why == reasonNotCompared && found.uncompared > 0 {
+			line = "lps compared the five photos that looked most like this picture, and none of them matches it."
+		}
 		if why == reasonNoMark {
 			photoID, name := kept.photoName(found.alike, key)
 			result["photoId"] = photoID
@@ -782,6 +805,14 @@ func (c *cmd) traceResult(input string, picture []byte, key *records.Key, kept *
 	}
 	checked := fmt.Sprintf("Copies checked: %d.\n", found.checked)
 	var missed []string // what was not compared
+	if n := found.uncompared; n > 0 && found.verdict != verdictMatched {
+		result["photosNotCompared"] = n
+		line := "1 more photo looked like the picture and was not compared."
+		if n > 1 {
+			line = fmt.Sprintf("%d more photos looked like the picture and were not compared.", n)
+		}
+		missed = append(missed, line+"\n")
+	}
 	if skipped > 0 {
 		missed = append(missed, fmt.Sprintf("Skipped %s made with another fingerprint model.\n", countRecords(skipped)))
 	}

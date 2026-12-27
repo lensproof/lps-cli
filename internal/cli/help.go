@@ -117,7 +117,8 @@ made in the Sign console or on another computer, lps records import reads its re
              evidence against anyone.
   none       No mark was found. The picture can still be one of your copies. The answer says
              why. The picture looks like one of your photos and no mark could be read, or none
-             of the photos compared looks like it, or no record could be compared with it.
+             of the photos compared looks like it, or not everything was compared. Either no
+             record could be, or more photos looked like it than the five lps compares.
 
 The answer shows who the copy is for when this computer has its label, and the copy's name
 when it does not. The name is part of the trace record, so keep it private.
@@ -146,7 +147,9 @@ Flags:
                         kept them. A none has "reason": no_mark, no_lookalike or
                         not_compared. With no_mark, "photoId" says which photo looks like
                         the picture, and "photoName" is there when lps copy kept it. That
-                        photo is not a match, so read "verdict". "copiesChecked",
+                        photo is not a match, so read "verdict". "photosNotCompared" is
+                        there when more photos looked like the picture than lps compares
+                        and the answer is not a match. "copiesChecked",
                         "recordsNotOpened" and "recordsSkippedForModel" say how much was
                         compared. With --report, "reportPath" is the file written.
   --timeout <duration>  Most time to spend, retries included. Default 5m.

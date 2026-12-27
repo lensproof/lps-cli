@@ -6,6 +6,9 @@ package cli
 //     than five of them, or not the five that look most like it.
 //   - It misses a copy: one kept under another id or unsealed, one past the first 1,000, or a
 //     match hidden behind an earlier lead.
+//   - A record from someone else takes a place among the five with the size of its numbers.
+//   - More photos looked like the picture than it compared, and it does not say so, or says
+//     that none looks like it.
 //   - It prints a photo key, the private key, or the name of a copy that did not match.
 //   - The label, which names a person, leaves the computer, or is not shown when it is here.
 //   - It says nothing about the records it could not compare, so a none looks complete.
@@ -510,6 +513,125 @@ func TestTraceSendsOnlyTheFiveBestPhotosOverTheFloor(t *testing.T) {
 		t.Fatalf("sent %d references", len(references))
 	}
 	h.nothingOf(string(under.picture), base64.StdEncoding.EncodeToString(under.key))
+}
+
+// sealedShots keeps one photo for each fingerprint, and gives them.
+func (h *traceHarness) sealedShots(prints ...[]float64) (shots []shot) {
+	for i, print := range prints {
+		s := newShot(byte(i+1), print)
+		h.sealed(s, "local", "")
+		shots = append(shots, s)
+	}
+	return shots
+}
+
+// comparedIn fails unless the first /v1/matches request compared exactly these, in this order.
+func (h *traceHarness) comparedIn(want ...shot) {
+	h.t.Helper()
+	references := formOf(h.t, h.sentTo("/v1/matches")[0])["reference"]
+	if !slices.EqualFunc(references, want, func(b []byte, s shot) bool { return bytes.Equal(b, s.picture) }) {
+		var got []byte
+		for _, r := range references {
+			got = append(got, r[len(r)-1])
+		}
+		h.t.Errorf("compared photos %v", got)
+	}
+}
+
+// A fingerprint is a direction. How large its numbers are buys no place among the five.
+func TestTraceRanksPhotosByDirectionNotByLength(t *testing.T) {
+	long := func(by float64, print []float64) []float64 {
+		for i := range print {
+			print[i] *= by
+		}
+		return print
+	}
+	h := newTraceHarness(t)
+	// Real fingerprints are about one long, and keep their order. The five others score 0.707.
+	huge := []float64{1e300, 1e300, 0}
+	shots := h.sealedShots(long(1.001, toward(0.8)), long(0.999, toward(0.9)), toward(0.85), huge, huge, huge, huge, huge)
+	h.expect(exitNoMatch, "", h.suspect)
+	references := formOf(t, h.sentTo("/v1/matches")[0])["reference"]
+	for i, s := range []shot{shots[1], shots[2], shots[0]} {
+		if len(references) != 5 || !bytes.Equal(references[i], s.picture) {
+			t.Fatalf("reference %d of %d is not the real photo it should be", i, len(references))
+		}
+	}
+
+	// Numbers too large or too small to square are compared too, and a fingerprint of no length
+	// is not.
+	h = newTraceHarness(t)
+	shots = h.sealedShots([]float64{1e308, 1e308, 1e308}, []float64{3e-300, 0, 4e-300}, []float64{0, 0, 0})
+	m := h.expect(exitNoMatch, "", h.suspect)
+	h.comparedIn(shots[1], shots[0])
+	if m["recordsSkippedForModel"] != float64(1) {
+		t.Errorf("%v", m)
+	}
+}
+
+// Only five photos are compared. When more looked like the picture, an answer that is not a
+// match is not complete, and a none must not say that no photo looks like it.
+func TestTraceSaysWhenMorePhotosLookedLikeThePictureThanItCompared(t *testing.T) {
+	const (
+		one  = "1 more photo looked like the picture and was not compared."
+		two  = "2 more photos looked like the picture and were not compared."
+		five = "lps compared the five photos that looked most like this picture, and none of them matches it."
+	)
+	for what, c := range map[string]struct {
+		photos          int
+		shows           bool // /v1/matches takes the best photo for the picture
+		matched, lead   bool
+		exit            int
+		notCompared     any
+		why, line, more any
+	}{
+		"five are all compared":   {photos: 5, exit: exitNoMatch, why: "no_lookalike", line: noLookalike},
+		"a sixth is not":          {photos: 6, exit: exitNoMatch, notCompared: float64(1), why: "not_compared", line: five, more: one},
+		"a seventh is not either": {photos: 7, exit: exitNoMatch, notCompared: float64(2), why: "not_compared", line: five, more: two},
+		"one looks alike":         {photos: 7, shows: true, exit: exitNoMatch, notCompared: float64(2), why: "no_mark", more: two},
+		"a lead":                  {photos: 7, shows: true, lead: true, exit: exitLead, notCompared: float64(2), more: two},
+		"a match":                 {photos: 7, shows: true, matched: true, exit: exitOK},
+	} {
+		t.Run(what, func(t *testing.T) {
+			h := newTraceHarness(t)
+			var prints [][]float64
+			for i := range c.photos {
+				prints = append(prints, toward(0.9-0.04*float64(i)))
+			}
+			shots := h.sealedShots(prints...)
+			if c.shows {
+				h.tr.shows = shots[0].picture
+			}
+			if c.matched {
+				h.tr.matched = h.names[0]
+			}
+			if c.lead {
+				h.tr.lead = h.names[0]
+			}
+			m := h.expect(c.exit, "", h.suspect)
+			if m["photosNotCompared"] != c.notCompared || m["reason"] != c.why {
+				t.Errorf("photosNotCompared = %v, reason = %v", m["photosNotCompared"], m["reason"])
+			}
+			report := h.reported(c.exit, h.suspect)
+			h.run("trace", h.suspect)
+			screen := h.stdout.String() + h.stderr.String()
+			for where, said := range map[string]string{"the screen": screen, "the report": report} {
+				if c.more == nil {
+					if strings.Contains(said, "were not compared") || strings.Contains(said, "was not compared") {
+						t.Errorf("%s: %s", where, said)
+					}
+				} else if !strings.Contains(said, c.more.(string)) {
+					t.Errorf("%s lacks %q:\n%s", where, c.more, said)
+				}
+				if c.line != nil && !strings.Contains(said, c.line.(string)) {
+					t.Errorf("%s lacks %q:\n%s", where, c.line, said)
+				}
+				if c.notCompared != nil && strings.Contains(said, noLookalike) {
+					t.Errorf("%s says that none looks like it:\n%s", where, said)
+				}
+			}
+		})
+	}
 }
 
 func TestTraceFindsEveryCopyOfAPhotoHoweverItIsKept(t *testing.T) {

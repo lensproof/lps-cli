@@ -84,8 +84,12 @@ A none also says why. With `--json`, `reason` is one of these:
   that photo. It is not a match. A larger or less cropped version of the picture may still have the
   mark.
 - `no_lookalike`: none of the photos compared looks like the picture.
-- `not_compared`: none of the records could be compared with the picture. Each one that `lps` could
-  open was made with another fingerprint model.
+- `not_compared`: not everything was compared. Either none of the records could be compared with
+  the picture, because each one that `lps` could open was made with another fingerprint model. Or
+  more photos looked like the picture than the five `lps` compares.
+
+When the answer is not a match and photos that looked like the picture were left out, `lps` says how
+many (`photosNotCompared` with `--json`).
 
 `lps trace found.jpg --report result.txt` also writes the answer to a small text file, to keep or
 to hand to someone. The report names who the copy is for, so share it with care. It has the
