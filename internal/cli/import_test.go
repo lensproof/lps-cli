@@ -1357,9 +1357,12 @@ func TestImportSkipsARecordWhosePictureTraceCouldNotSend(t *testing.T) {
 		"a JPEG that is cut off":   {picture: grainy.Bytes()[:grainy.Len()-100]},
 		"a side under 8 pixels":    {picture: jpegOf(7, 256)},
 		"both sides under 256":     {picture: jpegOf(255, 255)},
-		"4,096 pixels on one side": {picture: jpegOf(4096, 8), taken: true},
-		"a side over 4,096 pixels": {picture: jpegOf(8, 4097)},
-		"not a picture at all":     {picture: []byte("GIF89a")},
+		"2,048 pixels on one side": {picture: jpegOf(2048, 8), taken: true},
+		"a side over 2,048 pixels": {picture: jpegOf(8, 2049)},
+		// Each scan costs work over the whole picture, and a decoder cannot be stopped.
+		"four scans":           {picture: scanned(t, grainy.Bytes(), 4), taken: true},
+		"five scans":           {picture: scanned(t, grainy.Bytes(), 5)},
+		"not a picture at all": {picture: []byte("GIF89a")},
 	} {
 		t.Run(what, func(t *testing.T) {
 			h := newTraceHarness(t)
@@ -1387,6 +1390,35 @@ func TestImportSkipsARecordWhosePictureTraceCouldNotSend(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// scanned is a JPEG of one scan with that scan written n times, which Go decodes all the same.
+func scanned(t *testing.T, picture []byte, n int) []byte {
+	t.Helper()
+	start, end := bytes.Index(picture, []byte{0xFF, 0xDA}), len(picture)-2
+	out := append(bytes.Clone(picture[:start]), bytes.Repeat(picture[start:end], n)...)
+	out = append(out, picture[end:]...)
+	if _, err := stdjpeg.Decode(bytes.NewReader(out)); err != nil {
+		t.Fatalf("the picture does not decode, so it proves nothing: %v", err)
+	}
+	return out
+}
+
+func TestImportDecodesNoPictureOnceTheRunHasStopped(t *testing.T) {
+	stopped, cancel := context.WithCancel(context.Background())
+	cancel()
+	h := newTraceHarness(t)
+	mine := ownShot()
+	again := mine
+	again.picture = sceneOf(1, 256, 64, 60)
+	if same, err := sameHalf(stopped, traceHalf(h.trace(mine, "org_01TEST")), traceHalf(h.trace(again, "org_01TEST"))); same || !errors.Is(err, context.Canceled) {
+		t.Errorf("sameHalf = %v, %v", same, err)
+	}
+	export, _ := h.exportOf(h.key, mine)
+	im := &importer{store: h.store, key: h.key}
+	if kept, f := im.keepPhoto(stopped, export.Records[0]); kept || f != nil || len(recordsFiles(t, h.store)) != 0 {
+		t.Errorf("keepPhoto = %v, %v", kept, f)
 	}
 }
 

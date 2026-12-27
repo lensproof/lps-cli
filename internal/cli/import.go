@@ -271,19 +271,22 @@ func traceRecord(data []byte) (records.Trace, error) {
 	return t.Trace, nil
 }
 
-// The API writes a reference picture as a color or gray JPEG. Its longest side is at most 1,024
-// pixels, and the bound here is well above that, so that decoding one takes little memory. The
-// other bounds are what the API takes back.
+// The API writes a reference picture as a color or gray JPEG of one scan, and its longest side is
+// at most 1,024 pixels. The bounds on scans and on the longest side are well above that, so that
+// decoding one takes little memory and time: a decoder cannot be stopped, and each scan of a JPEG
+// costs work over the whole picture. The other bounds are what the API takes back.
 const (
 	maxPictureBytes          = 1_000_000
+	maxScans                 = 4
 	minShortSide             = 8
-	minLongSide, maxLongSide = 256, 4096
+	minLongSide, maxLongSide = 256, 2048
 )
 
 // usablePicture decodes a reference picture that lps trace can send, and ok is false for any
 // other. One that it cannot send would make every trace that compares it fail.
 func usablePicture(data []byte) (m image.Image, ok bool) {
-	if len(data) > maxPictureBytes {
+	// FF DA starts a scan. Inside a scan's data an FF byte is never followed by DA.
+	if len(data) > maxPictureBytes || bytes.Count(data, []byte{0xFF, 0xDA}) > maxScans {
 		return nil, false
 	}
 	size, err := stdjpeg.DecodeConfig(bytes.NewReader(data))
@@ -596,6 +599,9 @@ func (im *importer) keepPhoto(ctx context.Context, rec records.Record) (kept boo
 	}
 	if photoKey == nil {
 		return false, errUnmarked
+	}
+	if ctx.Err() != nil {
+		return false, nil // the caller stops
 	}
 	if _, ok := usablePicture(picture); !ok {
 		return false, fail(exitRefused, "record_unreadable", "Its picture is not a JPEG that lps trace can send, so it was not imported.")
