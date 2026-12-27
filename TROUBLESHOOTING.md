@@ -141,13 +141,14 @@ size limits. lps decides the type from the file's contents, not its name.
 
 ### `output_exists` (exit 5)
 
-The output would replace a file. Pick another path with `-o`. `lps sign` and `lps validate` also
-take `--force` to replace it. `lps copy` and `lps records` never write over a file
-that you name.
+The output would replace a file. Pick another path, with `-o` for `lps sign` and `lps copy`, or with
+`--report` for `lps validate` and `lps trace`. `lps sign`, `lps validate` and `lps trace` also take
+`--force` to replace it. `lps copy` and `lps records` never write over a file that you name.
 
 ### `output_write_failed` (exit 1)
 
-The API made the file, and lps could not write it. The disk may be full, or the file name too long.
+The request worked, and lps could not write the file. The disk may be full, or the file name too
+long. `lps trace --report` is never billed, so it is safe to run the same command again.
 For `lps sign` and `lps copy` the request may be billed. Fix the problem, then run the same command
 again, without `--new-key` or `--new-copy`. For an approved organization that is a free replay, and
 there is only one, so fix the problem first. A starter workspace bills every request, so there lps
@@ -404,7 +405,7 @@ between is answering. Unset `LPS_API_ORIGIN` to use the default.
 | `customer_paused` | 4 | API access is not open for your organization. Contact Lens Proof. |
 | `input_unreadable` | 5 | The file is missing, is not a regular file, or you cannot read it. |
 | `output_unwritable` | 5 | The output folder is missing, or you cannot write to it. Nothing was sent. |
-| `output_is_input` | 5 | The output path is the input file. Pick another path with `-o`. |
+| `output_is_input` | 5 | The output path is the input file. Pick another path with `-o` or `--report`. |
 | `unreadable_file` | 5 | The file is damaged, incomplete, or built in a way that the API cannot read. Export it again. |
 | `ai_disclosure_required` | 5 | Your API key needs an AI source. Add `--ai-source`. |
 | `ai_disclosure_locked` | 5 | Your API key sets the AI values itself. Leave out `--ai-source` and `--ai-oversight`. |

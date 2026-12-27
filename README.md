@@ -87,6 +87,12 @@ A none also says why. With `--json`, `reason` is one of these:
 - `not_compared`: none of the records could be compared with the picture. Each one that `lps` could
   open was made with another fingerprint model.
 
+`lps trace found.jpg --report result.txt` also writes the answer to a small text file, to keep or
+to hand to someone. The report names who the copy is for, so share it with care. It has the
+picture's SHA-256 and the file names of the picture and the signed copy, never their folders, the
+copy's name or a key. Only your user can read the file that `lps` writes, and `--force` replaces a
+report that is already there.
+
 What each command sends, and what is billed:
 
 | Command | Sends | Billed |

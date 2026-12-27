@@ -26,7 +26,9 @@ the exit code and `error.code`, never on `error.message`.
   `lps` has none of these four. `--remote` also compares the records saved with Lens Proof.
   A `none` has `reason`: `no_mark`, `no_lookalike` or `not_compared`. With `no_mark` it has the
   `photoId` of a photo that looks like the picture, and `photoName` when kept. That photo is not a
-  match. Read `verdict` or the exit code.
+  match. Read `verdict` or the exit code. `--report <path>` also writes the answer to a text file
+  and reports `reportPath`. Use it only when the person asks for a file. The file names who the
+  copy is for.
 - `lps records list --json` lists the copies made on this computer. Offline, unless you add
   `--remote`, which lists the saved photos.
 - `lps records save --json` saves the sealed records with Lens Proof. Not billed. `photos` lists
@@ -89,7 +91,7 @@ Branch on `error.code`. Full guide: `lps help troubleshooting`.
 - `needs_new_key`, `idempotency_key_used`, `idempotency_replay_limit`: exit 7. Ask the person before `--new-key`, or `--new-copy` for `lps copy`; it bills again.
 - `idempotency_key_not_honored`: exit 7. A starter workspace ignores `--idempotency-key <key>`; ask the person before signing without it, because that spends a starter signature.
 - `copy_exists`: exit 7. This photo already has a copy for this label. Use that copy, or ask the person before `--new-copy`.
-- `output_write_failed`, `record_write_failed`: exit 1. The file may be billed, and it was not written. Fix the folder or the name, then rerun without `--new-key` or `--new-copy`.
+- `output_write_failed`, `record_write_failed`: exit 1. The file may be billed, and it was not written. Fix the folder or the name, then rerun without `--new-key` or `--new-copy`. `lps trace --report` is not billed.
 - `unrecognized_file`, `file_too_large`: exit 5. Check `lps formats --json`.
 - `unsupported_photo_type`, `photo_size_unsupported`, `photo_type_unsupported`, `unreadable_file`, `copy_too_large`, `location_not_removable`: exit 5. This photo cannot be used as it is. Tell the person.
 - `photo_not_markable`: exit 5. One more try can work, because each copy gets a new mark. In a starter workspace, ask first.
