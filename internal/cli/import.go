@@ -332,8 +332,6 @@ func (im *importer) trace(path string, data []byte) *failure {
 	return nil
 }
 
-// alreadyHere takes a copy that is kept already: its record is not written again, and it gets
-// the label when it has none.
 func (im *importer) notUsed(path, copyID, kept, label string) {
 	im.note("%s: copy %s is kept for %s, and stays so. The label %s was not used.", path, copyID, kept, label)
 }
@@ -369,6 +367,8 @@ func (im *importer) countLabel(path string, key *records.Key, photoID, copyID, l
 	return kept, nil
 }
 
+// alreadyHere takes a copy that is kept already: its record is not written again, and it gets
+// the label when it has none.
 func (im *importer) alreadyHere(path string, t records.Trace, mine []records.Entry, label string) {
 	labelled, kept := false, ""
 	for _, e := range mine {
