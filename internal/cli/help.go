@@ -314,8 +314,9 @@ lps records export, and it tells them apart by what they hold. It sends nothing,
 and nothing is billed. It never changes or deletes a file, and it never reads a .pem file. A trace
 record is sealed to your records key, or kept unsealed with --plain-record. An export needs your
 records key, and takes neither --for nor --plain-record. A copy that is here already stays as it
-is, and gets the label when it has none. What import cannot use it names and skips, keeps the rest,
-and exits 5. A trace record file still holds its secrets unsealed, so keep it safe or delete it.
+is, and gets the label when it has none. The label of a copy that is kept unsealed is unsealed too,
+also with a records key. What import cannot use it names and skips, keeps the rest, and exits 5.
+A trace record file still holds its secrets unsealed, so keep it safe or delete it.
 
 rotate sends nothing. It replaces each sealed photo record and label here, one at a time, and only
 once the new file opens with the new key. It exits 0 only when all of them do. A label moves with

@@ -308,11 +308,12 @@ func (im *importer) trace(path string, data []byte) *failure {
 	}
 	row := importedCopy{PhotoID: photoID, CopyID: copyID, File: path}
 	if label != "" {
-		if err := keepLabel(im.store, im.key, photoID, copyID, label, nil); err != nil {
+		err := keepLabel(im.store, im.key, photoID, copyID, label, nil)
+		if err == nil {
+			row.Label, err = im.countLabel(path, im.key, photoID, copyID, label)
+		}
+		if err != nil {
 			im.skip(path, notKept("label", err))
-		} else {
-			im.labels++
-			row.Label = label
 		}
 	}
 	im.traced = true
@@ -323,6 +324,41 @@ func (im *importer) trace(path string, data []byte) *failure {
 
 // alreadyHere takes a copy that is kept already: its record is not written again, and it gets
 // the label when it has none.
+func (im *importer) notUsed(path, copyID, kept, label string) {
+	im.note("%s: copy %s is kept for %s, and stays so. The label %s was not used.", path, copyID, kept, label)
+}
+
+// countLabel reads back who a copy is kept for after label was written beside it, sealed when key
+// is given: another run may have written one first, which the store takes as done. It counts
+// label when that is the one kept, and gives the one that is.
+func (im *importer) countLabel(path string, key *records.Key, photoID, copyID, label string) (string, error) {
+	var kept string
+	var err error
+	if key != nil {
+		var l records.Label
+		if l, err = im.store.LabelOf(photoID, copyID); err == nil {
+			kept, err = key.OpenLabel(l)
+		}
+	} else {
+		var entries []records.Entry
+		entries, err = im.store.Photo(photoID)
+		for _, e := range entries {
+			if !e.Sealed && e.CopyID == copyID {
+				kept = e.PlainLabel
+			}
+		}
+	}
+	switch {
+	case err != nil:
+		return "", err
+	case kept != label:
+		im.notUsed(path, copyID, kept, label)
+	default:
+		im.labels++
+	}
+	return kept, nil
+}
+
 func (im *importer) alreadyHere(path string, t records.Trace, mine []records.Entry, label string) {
 	labelled, kept := false, ""
 	for _, e := range mine {
@@ -359,14 +395,18 @@ func (im *importer) alreadyHere(path string, t records.Trace, mine []records.Ent
 				return
 			}
 		}
-		if err := keepLabel(im.store, sealTo, at.PhotoID, at.CopyID, label, nil); err != nil {
+		err := keepLabel(im.store, sealTo, at.PhotoID, at.CopyID, label, nil)
+		if err == nil {
+			kept, err = im.countLabel(path, sealTo, at.PhotoID, at.CopyID, label)
+		}
+		switch {
+		case err != nil:
 			im.skip(path, notKept("label", err))
-		} else {
-			im.labels++
-			kept = label
+		case sealTo == nil && im.key != nil:
+			im.note("%s: copy %s is kept unsealed here, so its label is unsealed too.", path, at.CopyID)
 		}
 	case kept != "":
-		im.note("%s: copy %s is kept for %s, and stays so. The label %s was not used.", path, at.CopyID, kept, label)
+		im.notUsed(path, at.CopyID, kept, label)
 	}
 	im.traced = true
 	im.here++
@@ -572,12 +612,15 @@ func (im *importer) keepExportLabel(path string, l records.Label, other string) 
 	text, _ := im.key.OpenLabel(l) // CheckLabel has opened it
 	switch {
 	case kept != "" && kept != text:
-		im.note("%s: copy %s is kept for %s, and stays so. The label %s was not used.", path, l.CopyID, kept, text)
+		im.notUsed(path, l.CopyID, kept, text)
 	case !beside:
-		if err := im.store.AddLabel(l); err != nil {
+		err := im.store.AddLabel(l)
+		if err == nil {
+			_, err = im.countLabel(path, im.key, l.PhotoID, l.CopyID, text)
+		}
+		if err != nil {
 			return notKept("label", err)
 		}
-		im.labels++
 	}
 	return nil
 }

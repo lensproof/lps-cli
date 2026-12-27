@@ -120,8 +120,9 @@ It takes two kinds of file and tells them apart by what they hold, not by their 
 
 It sends nothing, needs no API key and is not billed. It never changes the files you give it, and it
 never reads a `.pem` file. A copy that is here already stays as it is, and gets the label when it has
-none. A file or a record that it cannot use is named and skipped, the rest are kept, and it exits
-`5`. Running the same command again is safe.
+none. The label of a copy that is kept unsealed is unsealed too, also with a records key. A file or a
+record that it cannot use is named and skipped, the rest are kept, and it exits `5`. Running the same
+command again is safe.
 
 What each command sends, and what is billed:
 

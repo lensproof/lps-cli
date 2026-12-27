@@ -1118,6 +1118,106 @@ func TestImportSkipsWhatAnExportHoldsThatItCannotUse(t *testing.T) {
 	})
 }
 
+// Two runs can import at once, and the store takes a label that is there already as written. What
+// is reported has to be what is kept.
+func TestImportReportsTheLabelThatIsKept(t *testing.T) {
+	a := newShot(1, toward(0.9))
+	// plant writes the label that another run writes first.
+	plant := func(h *traceHarness, trace records.Trace, sealed bool) {
+		var err error
+		if sealed {
+			var l records.Label
+			if l, err = h.key.SealLabel(trace.PhotoID, copyIDOf(trace), "Kim Poe"); err == nil {
+				err = h.store.AddLabel(l)
+			}
+		} else {
+			err = h.store.AddPlainLabel(trace.PhotoID, copyIDOf(trace), "Kim Poe", nil)
+		}
+		if err != nil {
+			h.t.Fatal(err)
+		}
+	}
+	said := func(t *testing.T, notices string) {
+		t.Helper()
+		if !strings.Contains(notices, "Kim Poe") || !strings.Contains(notices, "The label Sam was not used") {
+			t.Errorf("notices = %q", notices)
+		}
+	}
+
+	for name, flags := range map[string][]string{"sealed": nil, "unsealed": {"--plain-record"}} {
+		t.Run("beside a new copy, "+name, func(t *testing.T) {
+			h := newTraceHarness(t)
+			trace := h.trace(a, "local")
+			plant(h, trace, flags == nil)
+			m := h.imports(exitOK, "", append(flags, "--for", "Sam", h.recordFile("record.json", trace))...)
+			if tally(t, m) != [4]int{1, 0, 0, 0} || listOf(t, m, "copies")[0]["label"] != "Kim Poe" {
+				t.Errorf("%v", m)
+			}
+			said(t, notices(m))
+		})
+
+		t.Run("beside a copy that was here, "+name, func(t *testing.T) {
+			h := newTraceHarness(t)
+			trace := h.trace(a, "local")
+			h.imports(exitOK, "", append(flags, h.recordFile("record.json", trace))...)
+			before := h.entries() // what this run saw, before the other one wrote
+			plant(h, trace, flags == nil)
+			c := &cmd{asJSON: true}
+			key := h.key
+			if flags != nil {
+				key = nil
+			}
+			im := &importer{c: c, store: h.store, key: key}
+			im.alreadyHere("record.json", trace, before, "Sam")
+			if im.labels != 0 || len(im.skipped) != 0 || len(im.copies) != 1 || im.copies[0].Label != "Kim Poe" {
+				t.Errorf("%d labels, skipped %v, copies %v", im.labels, im.skipped, im.copies)
+			}
+			said(t, strings.Join(c.notices, "\n"))
+		})
+	}
+
+	// A label of an export whose place is taken by something that does not read, here a link that
+	// leads nowhere, is not reported as kept.
+	t.Run("of an export, where nothing can be read back", func(t *testing.T) {
+		h := newTraceHarness(t)
+		export, kept := h.exportOf(h.key, a)
+		dir := filepath.Join(h.store.Dir, kept[0].PhotoID)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(h.dir, "nowhere"), filepath.Join(dir, kept[0].CopyID+".label")); err != nil {
+			t.Fatal(err)
+		}
+		m := h.imports(exitRefused, "record_write_failed", h.recordFile("export.json", export))
+		if tally(t, m) != [4]int{1, 0, 0, 1} {
+			t.Errorf("%v", m)
+		}
+	})
+}
+
+func TestImportSaysWhenALabelIsKeptUnsealed(t *testing.T) {
+	h := newTraceHarness(t)
+	trace := h.trace(newShot(1, toward(0.9)), "local")
+	file := h.recordFile("record.json", trace)
+	h.imports(exitOK, "", "--plain-record", file)
+	m := h.imports(exitOK, "", "--for", "Sam Roe", file)
+	if tally(t, m) != [4]int{0, 1, 1, 0} {
+		t.Fatalf("%v", m)
+	}
+	if said := notices(m); !strings.Contains(said, "copy "+copyIDOf(trace)+" is kept unsealed here, so its label is unsealed too") {
+		t.Errorf("notices = %q", said)
+	}
+	// Nothing to say when no label is written, or when the label is sealed beside a sealed copy.
+	if said := notices(h.imports(exitOK, "", "--for", "Sam Roe", file)); strings.Contains(said, "unsealed too") {
+		t.Errorf("notices = %q", said)
+	}
+	other := h.trace(newShot(2, toward(0.2)), "local")
+	m = h.imports(exitOK, "", "--for", "Sam Roe", h.recordFile("other.json", other))
+	if said := notices(m); strings.Contains(said, "unsealed too") {
+		t.Errorf("notices = %q", said)
+	}
+}
+
 // A record whose picture lps trace could not send would make every trace that compares it fail.
 func TestImportSkipsARecordWhosePictureTraceCouldNotSend(t *testing.T) {
 	var pngPicture bytes.Buffer
