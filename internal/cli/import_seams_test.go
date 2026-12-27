@@ -384,6 +384,74 @@ func TestAnImportedCopyDoesNotKeepOutTheSameCopyWithItsOwnPicture(t *testing.T) 
 	}
 }
 
+// Without the records key a sealed copy cannot be compared, so import says that it was not.
+func TestAPlainImportSaysWhenItCannotCompareASealedCopy(t *testing.T) {
+	h := newTraceHarness(t)
+	mine := ownShot()
+	own := h.trace(mine, testOrg)
+	crafted := mine
+	crafted.picture, crafted.print = scene(9), toward(0)
+	other := h.trace(crafted, testOrg)
+	bad := own
+	bad.Picture, bad.Fingerprint = other.Picture, other.Fingerprint
+	h.imports(exitOK, "", h.recordFile("bad.json", bad))
+	file := h.recordFile("own.json", own)
+	if m := h.imports(exitOK, "", "--plain-record", file); !strings.Contains(notices(m), "import the file again without --plain-record") {
+		t.Errorf("%v", m)
+	}
+	if m := h.imports(exitOK, "", file); tally(t, m) != [4]int{1, 0, 0, 0} {
+		t.Errorf("%v", m)
+	}
+	h.finds(mine, own)
+	// An unsealed one that is the same is no reason to say anything.
+	h = newTraceHarness(t)
+	own = h.trace(mine, testOrg)
+	file = h.recordFile("own.json", own)
+	h.imports(exitOK, "", "--plain-record", file)
+	if m := h.imports(exitOK, "", "--plain-record", file); strings.Contains(notices(m), "cannot compare") {
+		t.Errorf("%v", m)
+	}
+}
+
+// What cannot be used is remembered too, so that its labels are not named again.
+func TestAnExportOfJunkIsReadOnlyUpToALimit(t *testing.T) {
+	defer func(was int) { maxHeld = was }(maxHeld)
+	maxHeld = 3
+	h := newTraceHarness(t)
+	var copies, photos []records.Record
+	for range 6 {
+		r, err := h.key.Seal(testOrg, h.trace(ownShot(), testOrg), true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		copies = append(copies, records.Record{Version: 9, OrgID: testOrg, PhotoID: r.PhotoID, CopyID: r.CopyID, Copy: r.Copy})
+		photos = append(photos, records.Record{Version: 1, OrgID: testOrg, PhotoID: r.PhotoID, Photo: "junk", Index: "junk"})
+	}
+	for what, junk := range map[string][]records.Record{"copies": copies, "photos": photos} {
+		if code := h.run("records", "import", "--json", h.recordFile("junk.json", exportOf(junk...))); code != exitRefused {
+			t.Fatalf("%s: exit %d", what, code)
+		}
+		if m := h.json(); m["skippedCount"] != 4.0 || !strings.Contains(h.stdout.String(), "more than 3") {
+			t.Errorf("%s: %v", what, m)
+		}
+	}
+}
+
+// lps pads the details of a label, so that a label is about 5 KB. As many copies with a label as
+// the count allows have to fit.
+func TestTheSizeLimitHoldsWhatTheCountAllows(t *testing.T) {
+	h := newCopyHarness(t, sameKeyReplies(t, photoKey(), 1)...)
+	copied := h.expect(exitOK, "", h.photo, "--for", label)
+	l, err := h.store.LabelOf(copied["photoId"].(string), copied["copyId"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	size := len(l.PhotoID) + len(l.CopyID) + len(l.KeyID) + len(l.Suite) + len(l.Label) + len(l.Details)
+	if need := maxHeld / 2 * (size + 250); need > maxHeldBytes {
+		t.Errorf("a label is %d bytes, so %d are needed, and the limit is %d", size, need, maxHeldBytes)
+	}
+}
+
 // Few entries can be as large as many: a record or a label can hold megabytes.
 func TestAnExportIsHeldOnlyUpToASize(t *testing.T) {
 	defer func(was int) { maxHeldBytes = was }(maxHeldBytes)

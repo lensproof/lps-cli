@@ -85,8 +85,9 @@ const maxListed = 100
 // memory. A test makes it small.
 var maxHeld = 500_000
 
-// maxHeldBytes is the most text in them. A whole half million of what lps writes fits in it.
-var maxHeldBytes = 512 << 20
+// maxHeldBytes is the most text in them. lps pads what a label holds to about 5 KB, and half of
+// maxHeld copies with a label each fit.
+var maxHeldBytes = 1280 << 20
 
 // maxQuoted is the most of one piece of text from a file that a message quotes. Every id and
 // suite that lps writes fits in it.
@@ -368,10 +369,17 @@ func (im *importer) trace(ctx context.Context, path string, data []byte) *failur
 	// The same copy can be kept here with another picture, from a record that someone made up. This
 	// one is then kept beside it, and who the copy is for stays as it is.
 	half, isHere := joiner{store: im.store, key: im.key, own: traceHalf(t)}, false
+	unread := false // a sealed one is here, and there is no records key to compare it with
 	for _, e := range mine {
-		if isHere, err = half.joins(ctx, e); isHere || err != nil {
+		if e.Sealed && im.key == nil {
+			unread = true
+		} else if isHere, err = half.joins(ctx, e); isHere || err != nil {
 			break
 		}
+	}
+	if unread && !isHere && err == nil {
+		isHere = true
+		im.note("%s: copy %s is kept here sealed, and lps cannot compare its picture without your records key. To compare them, import the file again without --plain-record.", path, copyID)
 	}
 	switch {
 	case err != nil:
@@ -564,11 +572,14 @@ func (im *importer) export(ctx context.Context, path string, r io.Reader) *failu
 		case len(copies)+len(labels) >= maxHeld:
 			return fmt.Errorf("it holds more than %d copies and labels, and the rest was not read", maxHeld)
 		case held > maxHeldBytes:
-			return errors.New("its copies and labels are larger than any that lps writes, and the rest was not read")
+			return fmt.Errorf("its copies and labels are larger than %d MB together, and the rest was not read", maxHeldBytes>>20)
 		}
 		return nil
 	}
 	err := records.ReadExport(stoppable{ctx, r}, func(rec records.Record) error {
+		if len(failed) >= maxHeld {
+			return fmt.Errorf("it holds more than %d copies and photos that cannot be used, and the rest was not read", maxHeld)
+		}
 		isPhoto := rec.Photo != "" || rec.Index != ""
 		if isPhoto {
 			kept, f := im.keepPhoto(ctx, rec)

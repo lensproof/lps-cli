@@ -347,7 +347,8 @@ again first.
 `lps records import` also gives it for a record whose picture `lps trace` could not send. The picture
 has to be a whole color or gray JPEG of at most 1,000,000 bytes and at most 4 scans, without Exif,
 XMP or a color profile. Its long side has to be from 256 to 2,048 pixels, and its short side at
-least 8. An export with more than 500,000 copies and labels is read up to there.
+least 8. An export is read up to 500,000 copies and labels, 500,000 parts that cannot be used, or
+1,280 MB of copies and labels.
 
 From `lps records import`, `skipped` names each file that was left out, with its code and the reason,
 and the rest were kept. It lists at most 100 things, and `skippedCount` counts them all. It takes a
