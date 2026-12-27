@@ -339,8 +339,9 @@ sealed with the organization id "local", or one that begins "local-", is sealed 
 organization as it is saved, so it gets another photo id there, which save prints. The record
 here does not change. Without --org, save reads the organization id from GET /v1/usage; pass --org
 to override it or when talking to an older server. When the API refuses one photo, save names it,
-goes on with the rest, and exits 5. Each copy is one request and the API takes 300 a minute, so
-give a large save more time, such as --timeout 1h.
+goes on with the rest, and exits 5. It does the same, and sends nothing, for a photo whose records
+here have different pictures or fingerprints. Each copy is one request and the API takes 300 a
+minute, so give a large save more time, such as --timeout 1h.
 
 Flags:
   --key-file <file>     The records key file. Default: the path in LPS_RECORDS_KEY. key answer,

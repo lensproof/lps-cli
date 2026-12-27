@@ -259,6 +259,10 @@ The records do not agree on this photo. Nothing was sent.
   fingerprint. One of the two is not the picture of this photo, so neither the photo in the file nor
   its copies were imported. `lps records delete <photoId>` removes all its records here. Then import
   your own file again.
+- From `lps records save`, records here of one photo have different pictures or fingerprints, so
+  nothing was sent for it. Unless you changed your own file between two copies, one of them is not
+  the picture of this photo. `lps records delete <photoId>` removes the wrong one here, and then save
+  works. If both are your own, delete neither. Both trace on this computer, and the photo is not saved.
 
 After a delete, lps no longer knows which file the photo was, also when you import its records again.
 To copy that file again, add `--photo-key-from` with a record of it, such as `photo.json` in its folder
@@ -378,9 +382,12 @@ Saving, listing, reading and deleting records is never billed.
 
 ### `skipped` in the answer of `lps records save` (exit 5)
 
-The API refused these photos, and lps went on with the rest. Each one is named with its code. The
-ones under `photos` are saved. A photo in both lists is saved in part. The error is the last refusal.
+lps did not save these photos, and went on with the rest. Each one is named with its code. The ones
+under `photos` are saved. A photo in both lists is saved in part. The error is `photo_key_conflict`
+when there is one, and else the last refusal.
 
+- `photo_key_conflict`: the records here of this photo differ, so nothing was sent for it. See
+  `photo_key_conflict` above.
 - `sealing_key_changed`: the record is sealed to a key that is not your organization's current
   key. If you have the current key's file, run `lps records rotate` with it as `--to-key`, and then save
   again. Without that file it cannot be saved. Keep it and its key file: it still traces on this computer.

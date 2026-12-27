@@ -5,6 +5,7 @@ package cli
 // Idempotency-Key, and each is safe to repeat, so the published retry rules are all they need.
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -93,6 +94,29 @@ type upload struct {
 	localID string // the photo's id on this computer
 	photo   records.Record
 	copies  []records.Record
+	from    []records.Entry // one of each photo here whose copies go under this id
+}
+
+// oneHalf says whether every photo here whose copies u holds has the half of the first, whose
+// part of the photo u sends. Its error is why one of them does not open, or that ctx ended.
+func (u *upload) oneHalf(ctx context.Context, store records.Store, key *records.Key) (bool, error) {
+	if len(u.from) < 2 {
+		return true, nil
+	}
+	_, first, err := openPrint(store, key, u.from[0])
+	if err != nil {
+		return false, err
+	}
+	for _, e := range u.from[1:] {
+		_, half, err := openPrint(store, key, e)
+		if err != nil {
+			return false, err
+		}
+		if same, err := sameHalf(ctx, first, half); err != nil || !same {
+			return same, err
+		}
+	}
+	return true, nil
 }
 
 func sealedLocally(e records.Entry) bool {
@@ -102,8 +126,8 @@ func sealedLocally(e records.Entry) bool {
 // openedLocal is a "local"-sealed entry whose trace has already been opened on disk, before
 // any network call is made to infer the organization id.
 type openedLocal struct {
-	localID string
-	trace   records.Trace
+	entry records.Entry
+	trace records.Trace
 }
 
 // openLocals opens every "local"-sealed entry using key, without needing an organization id.
@@ -117,7 +141,7 @@ func openLocals(entries []records.Entry, key *records.Key) (opened []openedLocal
 			notOpened, why = notOpened+1, err
 			continue
 		}
-		opened = append(opened, openedLocal{localID: e.PhotoID, trace: trace})
+		opened = append(opened, openedLocal{entry: e, trace: trace})
 	}
 	return opened, notOpened, why
 }
@@ -127,11 +151,14 @@ func openLocals(entries []records.Entry, key *records.Key) (opened []openedLocal
 // notSaved counts those that do not open or seal with key, and why says why one of them failed.
 func uploads(entries []records.Entry, locals []openedLocal, key *records.Key, org string) (out []*upload, notSaved int, why error) {
 	byID := map[string]*upload{}
-	add := func(localID string, photo, copied records.Record) {
+	add := func(from records.Entry, photo, copied records.Record) {
 		u := byID[copied.PhotoID]
 		if u == nil {
-			u = &upload{localID: localID, photo: photo}
+			u = &upload{localID: from.PhotoID, photo: photo}
 			byID[copied.PhotoID], out = u, append(out, u)
+		}
+		if !slices.ContainsFunc(u.from, func(e records.Entry) bool { return e.PhotoID == from.PhotoID }) {
+			u.from = append(u.from, from)
 		}
 		if !slices.ContainsFunc(u.copies, func(r records.Record) bool { return r.CopyID == copied.CopyID }) {
 			u.copies = append(u.copies, copied)
@@ -142,7 +169,7 @@ func uploads(entries []records.Entry, locals []openedLocal, key *records.Key, or
 		if !e.Sealed || e.CopyID == "" || sealedLocally(e) {
 			continue
 		}
-		add(e.PhotoID, e.Photo, e.Record)
+		add(e, e.Photo, e.Record)
 	}
 	for _, item := range locals {
 		photo, err := key.Seal(org, item.trace, true)
@@ -152,7 +179,7 @@ func uploads(entries []records.Entry, locals []openedLocal, key *records.Key, or
 		}
 		copied := records.Record{Version: photo.Version, OrgID: photo.OrgID, PhotoID: photo.PhotoID, CopyID: photo.CopyID, Copy: photo.Copy}
 		photo.CopyID, photo.Copy = "", ""
-		add(item.localID, photo, copied)
+		add(item.entry, photo, copied)
 	}
 	return out, notSaved, why
 }
@@ -308,7 +335,7 @@ func (c *cmd) recordsSave(ctx context.Context, rf recordsFlags, store records.St
 	}
 
 	report, skipped := []savedRow{}, []skippedRow{}
-	var stopped, refused *failure
+	var stopped, mixed, refused *failure
 	if len(planned) > 0 {
 		if client == nil {
 			if client, f = c.client(ctx); f != nil {
@@ -317,6 +344,23 @@ func (c *cmd) recordsSave(ctx context.Context, rf recordsFlags, store records.St
 		}
 		for _, u := range planned {
 			row := savedRow{PhotoID: u.copies[0].PhotoID, LocalPhotoID: u.localID}
+			// Before the first request for the photo. When ctx ends, the send below says so and
+			// sends nothing.
+			switch same, err := u.oneHalf(ctx, store, key); {
+			case ctx.Err() != nil:
+			case err != nil:
+				notOpened, why = notOpened+len(u.copies), err
+				continue
+			case !same:
+				here := []string{}
+				for _, e := range u.from {
+					here = append(here, e.PhotoID)
+					skipped = append(skipped, skippedRow{row.PhotoID, e.PhotoID, "photo_key_conflict"})
+				}
+				mixed = fail(exitRefused, "photo_key_conflict", fmt.Sprintf("Photo %s was not saved: photos %s here are kept with different pictures or fingerprints.", row.PhotoID, strings.Join(here, " and "))).
+					hint("One of them is not the picture of this photo, unless you changed your own file between two copies. `lps records delete <photoId>` removes the wrong one here, and `lps records list` shows who each has copies for. Then run lps records save again. If both are your own, delete neither: both trace on this computer, and the photo is not saved.")
+				continue
+			}
 			sentOrg, f := c.sendUpload(ctx, client, u, &row)
 			if row.Copies > 0 {
 				report = append(report, row)
@@ -351,10 +395,7 @@ func (c *cmd) recordsSave(ctx context.Context, rf recordsFlags, store records.St
 	if plain > 0 {
 		c.note(fmt.Sprintf("%d plain record(s) are not sealed and were not saved.", plain))
 	}
-	ended := stopped
-	if ended == nil {
-		ended = refused
-	}
+	ended := cmp.Or(stopped, mixed, refused)
 	if notOpened > 0 {
 		unopened := openFailure(why)
 		unopened.Message = fmt.Sprintf("%s not saved: %v.", countWere(notOpened), why)

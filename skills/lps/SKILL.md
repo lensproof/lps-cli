@@ -51,7 +51,9 @@ the exit code and `error.code`, never on `error.message`.
 - `lps records list --json` lists the copies made on this computer. Offline, unless you add
   `--remote`, which lists the saved photos.
 - `lps records save --json` saves the sealed records with Lens Proof. Not billed. `photos` lists
-  what is saved and `skipped` lists each photo the API refused, with its `code`.
+  what is saved and `skipped` lists each photo that was not saved, with its `code`.
+  `photo_key_conflict` there means that records here of one photo differ. Tell the person, and
+  delete nothing without their yes.
 
 ## Exit codes
 

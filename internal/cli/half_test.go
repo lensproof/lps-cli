@@ -15,6 +15,10 @@ package cli
 //   - A half that the API wrote again with other bytes is kept twice.
 //   - A half kept apart is saved with Lens Proof under an id that is no organization.
 //   - A half kept apart is lost or joined by a rotation, or by an export and an import.
+//   - lps records save puts the copies of two halves under one photo, so that a crafted record
+//     becomes the picture that the organization traces with, and nobody is told.
+//   - lps records save refuses one picture that was written twice, or calls a run that timed out
+//     a damaged record.
 //   - lps copy does not see who a copy kept apart is for, and bills that label again.
 //   - A damaged record of another photo stops lps copy while it looks for the copies kept apart.
 //   - A photo of an export is kept with no copy, where it can stand in for one that comes later,
@@ -514,10 +518,146 @@ func TestAnExportIsNotJoinedToAnotherHalf(t *testing.T) {
 	}
 }
 
+const testOrg, asideOrg = "org_01TEST", "local-0000000000000000"
+
+// sentFor is how many records of the photo save sent.
+func (h *savedHarness) sentFor(photoID string) (n int) {
+	for _, r := range h.sentTo("/v1/records") {
+		var sent records.Record
+		if json.Unmarshal(r.body, &sent) != nil || sent.PhotoID == photoID {
+			n++
+		}
+	}
+	return n
+}
+
+func TestSaveDoesNotSendTwoHalvesUnderOnePhoto(t *testing.T) {
+	for what, orgs := range map[string][2]string{ // of one's own half and of the crafted one
+		"both local, own first":        {"local", asideOrg},
+		"both local, crafted first":    {asideOrg, "local"},
+		"crafted for the organization": {"local", testOrg},
+		"own for the organization":     {testOrg, "local"},
+	} {
+		t.Run(what, func(t *testing.T) {
+			h := newSavedHarness(t)
+			mine := ownShot()
+			crafted := mine
+			crafted.picture = scene(7)
+			ownName, own := h.sealed(mine, orgs[0], "Kim Poe")
+			_, bad := h.sealed(crafted, orgs[1], "Sam Roe")
+			other := newShot(2, toward(0.5))
+			h.sealed(other, "local", "")
+
+			m := h.do(exitRefused, "photo_key_conflict", "records", "save", "--org", testOrg)
+			target := records.PhotoID(mine.key, testOrg)
+			if h.sentFor(target) != 0 || len(h.opened(records.PhotoID(other.key, testOrg))) != 1 {
+				t.Errorf("sent %d records of the photo", h.sentFor(target))
+			}
+			message, hint := failureOf(m)
+			if !strings.Contains(message, own.PhotoID) || !strings.Contains(message, bad.PhotoID) ||
+				!strings.Contains(hint, "not the picture of this photo") || !strings.Contains(hint, "`lps records delete <photoId>`") ||
+				!strings.Contains(hint, "If both are your own, delete neither") {
+				t.Errorf("message %q, hint %q", message, hint)
+			}
+			here := []string{}
+			for _, row := range listOf(t, m, "skipped") {
+				if row["photoId"] != target || row["code"] != "photo_key_conflict" {
+					t.Errorf("skipped %v", row)
+				}
+				here = append(here, row["localPhotoId"].(string))
+			}
+			if !slices.Equal(sorted(here...), sorted(own.PhotoID, bad.PhotoID)) {
+				t.Errorf("skipped names %v", here)
+			}
+
+			h.do(exitOK, "", "records", "delete", bad.PhotoID, "--yes")
+			h.do(exitOK, "", "records", "save", "--org", testOrg)
+			_, saved := h.cab.find(target)
+			if saved == nil {
+				t.Fatal("the photo was not saved after the delete")
+			}
+			if _, picture, err := h.key.OpenPhoto(saved.photo); err != nil || !bytes.Equal(picture, mine.picture) {
+				t.Errorf("another picture was saved (%v)", err)
+			}
+			if got := h.opened(target); !slices.Equal(got, []string{ownName}) {
+				t.Errorf("saved %d copies", len(got))
+			}
+		})
+	}
+
+	t.Run("one picture written again with other bytes is saved as one", func(t *testing.T) {
+		h := newSavedHarness(t)
+		mine := ownShot()
+		again := mine
+		again.picture = sceneOf(1, 256, 64, 60)
+		first, _ := h.sealed(mine, "local", "")
+		second, _ := h.sealed(again, asideOrg, "")
+		h.do(exitTryLater, "deadline_exceeded", "records", "save", "--org", testOrg, "--timeout", "1ns")
+		if n := len(h.sentTo("/v1/records")); n != 0 {
+			t.Errorf("%d records sent after the time ran out", n)
+		}
+		h.do(exitOK, "", "records", "save", "--org", testOrg)
+		if got := h.opened(records.PhotoID(mine.key, testOrg)); !slices.Equal(got, sorted(first, second)) {
+			t.Errorf("saved %d copies", len(got))
+		}
+	})
+
+	t.Run("a refusal of another photo does not take the place of the conflict", func(t *testing.T) {
+		h := newSavedHarness(t)
+		mine := ownShot()
+		crafted := mine
+		crafted.picture = scene(7)
+		h.sealed(mine, "local", "")
+		h.sealed(crafted, asideOrg, "")
+		other := newShot(2, toward(0.5))
+		h.sealed(other, "local", "")
+		h.instead = func(r got) (reply, bool) {
+			return reply{status: 404, code: "photo_not_found"}, r.path == "/v1/records"
+		}
+		if m := h.do(exitRefused, "photo_key_conflict", "records", "save", "--org", testOrg); len(listOf(t, m, "skipped")) != 3 {
+			t.Errorf("%v", m["skipped"])
+		}
+	})
+
+	t.Run("nor does a later half that cannot be read", func(t *testing.T) {
+		h := newSavedHarness(t)
+		mine := ownShot()
+		h.sealed(mine, testOrg, "")
+		junk := mine
+		junk.picture = []byte("no picture")
+		h.sealed(junk, "local", "")
+
+		h.do(exitRefused, "record_unreadable", "records", "save", "--org", testOrg)
+		if n := h.sentFor(records.PhotoID(mine.key, testOrg)); n != 0 {
+			t.Errorf("sent %d records of the photo", n)
+		}
+	})
+
+	t.Run("a half that does not open lets no other through", func(t *testing.T) {
+		h := newSavedHarness(t)
+		mine := ownShot()
+		h.sealed(mine, "local", "")
+		another, err := records.NewKey()
+		if err != nil {
+			t.Fatal(err)
+		}
+		crafted := mine
+		crafted.picture = scene(7)
+		h.keepSealed(another, h.trace(crafted, testOrg), testOrg, "")
+		other := newShot(2, toward(0.5))
+		h.sealed(other, "local", "")
+
+		h.do(exitRefused, "record_other_key", "records", "save", "--org", testOrg)
+		if n := h.sentFor(records.PhotoID(mine.key, testOrg)); n != 0 || len(h.opened(records.PhotoID(other.key, testOrg))) != 1 {
+			t.Errorf("sent %d records of the photo", n)
+		}
+	})
+}
+
 func TestAHalfKeptApartIsSavedAsALocalOneIs(t *testing.T) {
 	h := newSavedHarness(t)
 	mine := ownShot()
-	first, _ := h.sealed(mine, "local", "Kim Poe")
+	h.sealed(mine, "local", "Kim Poe")
 	other := mine
 	other.picture = scene(7)
 	second := h.trace(other, "org_SENDER")
@@ -526,8 +666,10 @@ func TestAHalfKeptApartIsSavedAsALocalOneIs(t *testing.T) {
 	if apart == records.PhotoID(mine.key, "local") {
 		t.Fatal("the second half was not kept apart, so this proves nothing")
 	}
+	// The two are not saved together, so the first one goes.
+	h.do(exitOK, "", "records", "delete", records.PhotoID(mine.key, "local"), "--yes")
 	h.do(exitOK, "", "records", "save", "--org", "org_01TEST")
-	if got := h.opened(records.PhotoID(mine.key, "org_01TEST")); !slices.Equal(got, sorted(first, second.Name)) {
+	if got := h.opened(records.PhotoID(mine.key, "org_01TEST")); !slices.Equal(got, []string{second.Name}) {
 		t.Errorf("saved %d copies", len(got))
 	}
 	for _, r := range h.sentTo("/v1/records") {

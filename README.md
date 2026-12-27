@@ -182,7 +182,8 @@ automatically for records made before the key was added (pass `--org <id>` to ov
 an older API). The developer console also shows the organization id under Saved records, in the
 Sealing key card. Saving takes one request for each copy, and the API takes 300 a minute, so give
 a large save a longer `--timeout`. When the API refuses one photo, `lps` names it and goes on with
-the rest.
+the rest. It does the same, and sends nothing, for a photo whose records here have different pictures
+or fingerprints.
 
 ### Changing the records key
 
