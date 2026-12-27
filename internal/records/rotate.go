@@ -182,7 +182,7 @@ func photoPart(photoID string) parser {
 	}
 }
 
-// labelFile reads the label of one copy in one photo's folder.
+// labelFile reads the label of one copy in one photo's folder, with its details when it has them.
 func labelFile(photoID, copyID string) parser {
 	return func(data []byte) (sealedFile, error) {
 		var l Label
@@ -191,9 +191,9 @@ func labelFile(photoID, copyID string) parser {
 		}
 		f := sealedFile{keyID: l.KeyID}
 		switch {
-		case l.Version != Version || l.Suite != Suite:
+		case l.Version != Version && l.Version != detailedVersion || l.Suite != Suite:
 			return f, unknownForm(l.Version, l.Suite)
-		case l.PhotoID != photoID || l.CopyID != copyID || l.KeyID == "":
+		case l.PhotoID != photoID || l.CopyID != copyID || l.KeyID == "" || (l.Version == detailedVersion) != (l.Details != ""):
 			return f, errDamaged
 		}
 		f.open = func(k *Key) ([][]byte, error) {
@@ -201,10 +201,17 @@ func labelFile(photoID, copyID string) parser {
 			if err == nil && text == "" {
 				err = errors.New("the opened label is empty")
 			}
-			return [][]byte{[]byte(text)}, err
+			if err != nil || l.Details == "" {
+				return [][]byte{[]byte(text)}, err
+			}
+			details, err := k.openDetails(l)
+			return [][]byte{[]byte(text), details}, err
 		}
 		f.seal = func(k *Key, content [][]byte) ([]byte, error) {
 			sealed, err := k.SealLabel(photoID, copyID, string(content[0]))
+			if err == nil && len(content) > 1 {
+				sealed, err = k.sealDetails(sealed, content[1])
+			}
 			if err != nil {
 				return nil, err
 			}

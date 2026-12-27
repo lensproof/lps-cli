@@ -5,6 +5,7 @@ package records
 //
 // Ways it can fail a user:
 //   - A file is replaced by one the new key does not open, or that holds something else.
+//   - A label loses or changes what it keeps beside who the copy is for.
 //   - A file it could not open or understand is changed or removed.
 //   - A copy file, an index entry, an id or a plain record changes.
 //   - It counts a part as moved while it is not, or trusts the key id a file names.
@@ -228,6 +229,49 @@ func editLabel(t *testing.T, path string, edit func(*Label)) {
 
 var errUnreadable = errors.New("neither of the two named errors")
 
+// withDetails seals details into the label file at path, as lps copy does.
+func withDetails(t *testing.T, path string, k *Key) {
+	t.Helper()
+	editLabel(t, path, func(l *Label) {
+		full, err := k.SealDetails(*l, details)
+		must(t, err)
+		*l = full
+	})
+}
+
+func TestRotateCarriesWhatALabelKeeps(t *testing.T) {
+	s, from, to := Store{Dir: filepath.Join(t.TempDir(), "records")}, newKey(t), newKey(t)
+	a, b, c := keep(t, s, from, "Ana"), keep(t, s, from, "Ben"), keep(t, s, from, "Cal")
+	withDetails(t, a.labelFile(s), from)
+	// A field this lps does not know, and its spacing: all of it stays as it was sealed.
+	kept := []byte(`{ "photoName": "harbour.jpg", "extra": true }`)
+	editLabel(t, b.labelFile(s), func(l *Label) {
+		full, err := from.sealDetails(*l, kept)
+		must(t, err)
+		*l = full
+	})
+
+	if done := rotate(t, s, from, to); done.Labels != 3 || done.Photos != 3 || len(done.Skipped) != 0 {
+		t.Fatalf("%+v", done)
+	}
+	moved := readJSON[Label](t, a.labelFile(s))
+	if got, err := to.OpenDetails(moved); moved.Version != 2 || moved.KeyID != to.ID() || err != nil || *got != details {
+		t.Fatal(moved.Version, got, err)
+	}
+	if got, err := to.openDetails(readJSON[Label](t, b.labelFile(s))); err != nil || !bytes.Equal(got, kept) {
+		t.Fatalf("%q %v", got, err)
+	}
+	if bare := readJSON[Label](t, c.labelFile(s)); bare.Version != 1 || bare.Details != "" {
+		t.Fatalf("a label without details changed its form: %+v", bare)
+	}
+	a.opensWith(t, s, to)
+
+	once := files(t, s)
+	if done := rotate(t, s, from, to); done.Already != 6 || done.Labels != 0 || !maps.Equal(once, files(t, s)) {
+		t.Fatalf("a second run changed something: %+v", done)
+	}
+}
+
 func TestRotateLeavesWhatItCannotOpen(t *testing.T) {
 	third := newKey(t)
 	// Each case breaks one file of the second photo. ok says what the report must be.
@@ -266,6 +310,26 @@ func TestRotateLeavesWhatItCannotOpen(t *testing.T) {
 		{name: "a label of another suite", label: true, want: errUnreadable, spoil: func(v *victim) { editLabel(v.t, v.path, func(l *Label) { l.Suite = "rot13" }) }},
 		{name: "a photo of another version", want: errUnreadable, spoil: func(v *victim) { editPhoto(v.t, v.path, func(r *Record) { r.Version = 2 }) }},
 		{name: "a label of another version", label: true, want: errUnreadable, spoil: func(v *victim) { editLabel(v.t, v.path, func(l *Label) { l.Version = 2 }) }},
+		{name: "a label of a later version", label: true, want: errUnreadable, spoil: func(v *victim) { editLabel(v.t, v.path, func(l *Label) { l.Version = 3 }) }},
+		{name: "details in a version 1 label", label: true, want: errUnreadable, spoil: func(v *victim) {
+			withDetails(v.t, v.path, v.from)
+			editLabel(v.t, v.path, func(l *Label) { l.Version = 1 })
+		}},
+		{name: "changed details", label: true, want: ErrDoesNotOpen, spoil: func(v *victim) {
+			withDetails(v.t, v.path, v.from)
+			editLabel(v.t, v.path, func(l *Label) {
+				raw := unb64(v.t, l.Details)
+				raw[len(raw)-1] ^= 1
+				l.Details = base64.StdEncoding.EncodeToString(raw)
+			})
+		}},
+		{name: "details of another copy", label: true, want: ErrDoesNotOpen, spoil: func(v *victim) {
+			other, err := v.from.SealLabel(v.b.photo.PhotoID, strings.Repeat("9", 32), "someone")
+			must(v.t, err)
+			other, err = v.from.SealDetails(other, details)
+			must(v.t, err)
+			editLabel(v.t, v.path, func(l *Label) { l.Version, l.Details = 2, other.Details })
+		}},
 		{name: "a photo with no key id", want: errUnreadable, spoil: func(v *victim) { editPhoto(v.t, v.path, func(r *Record) { r.KeyID = "" }) }},
 		{name: "a label with no key id", label: true, want: errUnreadable, spoil: func(v *victim) { editLabel(v.t, v.path, func(l *Label) { l.KeyID = "" }) }},
 		{name: "a photo that says it is on the new key", want: ErrDoesNotOpen, keyID: func(v victim) string { return v.to.ID() }, spoil: func(v *victim) {
