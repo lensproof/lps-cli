@@ -5,7 +5,7 @@ package cli
 //
 // Ways it can hurt a user:
 //   - lps trace names a copy and does not say which photo it was, when it was made or where it
-//     went, although this computer kept that. Or it says so when it named no copy.
+//     went, although this computer kept that. Or it says when or where when it named no copy.
 //   - It says a copy is where it no longer is.
 //   - The photo's file name, its folder or the copy's path leaves the computer.
 //   - A file name writes to the terminal.
@@ -115,9 +115,12 @@ func TestTraceShowsWhichPhotoACopyWasMadeFromWhenAndWhereItWent(t *testing.T) {
 		}
 
 		h.tr.matched, h.tr.lead = "", ""
-		hasNone(t, "none", h.expect(exitNoMatch, "", h.suspect))
+		m := h.expect(exitNoMatch, "", h.suspect)
+		// A none may name the photo that looks like the picture, and nothing about a copy of it.
+		delete(m, "photoName")
+		hasNone(t, "none", m)
 		h.run("trace", h.suspect)
-		if said := h.stdout.String(); strings.Contains(said, "harbour.jpg") || strings.Contains(said, "Signed copy") {
+		if said := h.stdout.String(); strings.Contains(said, out) || strings.Contains(said, "Made:") || strings.Contains(said, "Signed copy") {
 			t.Errorf("%v: none says where a copy went: %s", form, said)
 		}
 	}

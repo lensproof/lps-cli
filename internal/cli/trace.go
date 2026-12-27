@@ -60,6 +60,23 @@ var verdicts = map[verdict]struct {
 	verdictNone:    {exitNoMatch, "", "None", "The picture can still be one of your copies, because a mark can be lost."},
 }
 
+// reason is why a trace with the verdict none read no mark.
+type reason string
+
+const (
+	reasonNoMark      reason = "no_mark"
+	reasonNotCompared reason = "not_compared"
+	reasonNoLookalike reason = "no_lookalike"
+)
+
+// reasons is the one place a reason gets its words. %s in a line is the photo that looks like the
+// picture.
+var reasons = map[reason]struct{ line, advice string }{
+	reasonNoMark:      {"The picture looks like %s, but no copy's mark could be read.", "If you have a larger or less cropped version of the picture, trace that one."},
+	reasonNotCompared: {line: "None of the records could be compared with this picture."},
+	reasonNoLookalike: {line: "None of the photos compared looks like this picture."},
+}
+
 // tracedPhoto is one photo key with every copy of it that this computer can read, whatever
 // photo ids and forms their records are kept under.
 type tracedPhoto struct {
@@ -332,11 +349,12 @@ type lookalike struct {
 }
 
 // shortlist scores each photo by its best fingerprint against any region of the picture, drops
-// those under matchFloor, and puts the best first. skipped counts the copies of photos with no
-// fingerprint that can be compared, and one for such a photo whose copies are not read.
-func shortlist(photos []*tracedPhoto, model string, regions [][]float64) (best []lookalike, skipped int) {
+// those under matchFloor, and puts the best first. compared says whether any photo had a
+// fingerprint that can be compared. skipped counts the copies of photos with none, and one for
+// such a photo whose copies are not read.
+func shortlist(photos []*tracedPhoto, model string, regions [][]float64) (best []lookalike, compared bool, skipped int) {
 	for _, p := range photos {
-		l, compared := lookalike{photo: p}, false
+		l, scored := lookalike{photo: p}, false
 		for _, fp := range p.prints {
 			for _, region := range regions {
 				if fp.model != model || len(fp.numbers) != len(region) {
@@ -346,20 +364,21 @@ func shortlist(photos []*tracedPhoto, model string, regions [][]float64) (best [
 				for i, n := range region {
 					score += n * fp.numbers[i]
 				}
-				if !compared || score > l.score {
-					l.score, l.picture, compared = score, fp.picture, true
+				if !scored || score > l.score {
+					l.score, l.picture, scored = score, fp.picture, true
 				}
 			}
 		}
+		compared = compared || scored
 		switch {
-		case !compared:
+		case !scored:
 			skipped += max(len(p.copies), 1)
 		case l.score >= matchFloor:
 			best = append(best, l)
 		}
 	}
 	slices.SortStableFunc(best, func(a, b lookalike) int { return cmp.Compare(b.score, a.score) })
-	return best, skipped
+	return best, compared, skipped
 }
 
 // candidates is the five best of the photos ranked. A photo that is only saved has no picture
@@ -452,6 +471,21 @@ type finding struct {
 	copy    *tracedCopy // nil for none
 	notice  string      // the API's words on the verdict
 	checked int
+	// alike is the first photo that /v1/matches matched, which fits the picture best. compared
+	// is whether any kept fingerprint could be compared with the picture.
+	alike    *tracedPhoto
+	compared bool
+}
+
+// reason is why no mark was read, for a none.
+func (f finding) reason() reason {
+	switch {
+	case f.alike != nil:
+		return reasonNoMark
+	case !f.compared:
+		return reasonNotCompared
+	}
+	return reasonNoLookalike
 }
 
 // add counts next's copies and keeps the stronger answer: matched over lead over none, and the
@@ -485,7 +519,8 @@ func (c *cmd) traceOnline(ctx context.Context, client *api.Client, picture []byt
 	}); f != nil {
 		return out, 0, f
 	}
-	ranked, skipped := shortlist(kept.photos, report.Model, regions)
+	var ranked []lookalike
+	ranked, out.compared, skipped = shortlist(kept.photos, report.Model, regions)
 	best, f := c.candidates(ctx, client, key, kept, ranked)
 	if f != nil {
 		return out, skipped, f
@@ -509,6 +544,7 @@ func (c *cmd) traceOnline(ctx context.Context, client *api.Client, picture []byt
 			return out, skipped, f
 		}
 		alike := best[*match.BestIndex]
+		out.alike = cmp.Or(out.alike, alike.photo)
 		if alike.photo.saved != "" { // it may have copies made on another computer
 			if f := c.fetchSaved(ctx, client, key, kept, alike.photo); f != nil {
 				return out, skipped, f
@@ -565,7 +601,7 @@ func (c *cmd) traceCopies(ctx context.Context, client *api.Client, suspect formP
 		}); f != nil {
 			return out, f
 		}
-		out.add(finding{report.Verdict, named, report.Notice, len(batch)})
+		out.add(finding{verdict: report.Verdict, copy: named, notice: report.Notice, checked: len(batch)})
 		if report.Verdict == verdictMatched {
 			break
 		}
@@ -659,6 +695,16 @@ func nothingToTrace(kept keptPhotos, remote bool) *failure {
 	return f
 }
 
+// photoName is a photo's id, and its file name when the label of one of its copies has it.
+func (k *keptPhotos) photoName(p *tracedPhoto, key *records.Key) (photoID, name string) {
+	for _, t := range p.copies {
+		if e, _, details := t.holder(key, k.labelled[t.kept[0].CopyID]); details != nil {
+			return e.PhotoID, details.PhotoName
+		}
+	}
+	return p.copies[0].kept[0].PhotoID, ""
+}
+
 // traceResult words one finding. It names no copy but the one the finding is about.
 func (c *cmd) traceResult(input string, key *records.Key, kept *keptPhotos, found finding, skipped int) map[string]any {
 	said, unopened := verdicts[found.verdict], len(kept.unopened)
@@ -668,8 +714,22 @@ func (c *cmd) traceResult(input string, key *records.Key, kept *keptPhotos, foun
 		result["notice"] = found.notice
 	}
 	var out, msg strings.Builder
+	var why reason
 	if found.copy == nil {
 		fmt.Fprintf(&out, "%s: no marked copy was found in this picture.\n", said.headline)
+		why = found.reason()
+		result["reason"] = why
+		line := reasons[why].line
+		if why == reasonNoMark {
+			photoID, name := kept.photoName(found.alike, key)
+			result["photoId"] = photoID
+			photo := "photo " + api.Printable(photoID)
+			if name != "" {
+				result["photoName"], photo = name, "your photo "+api.Printable(name)
+			}
+			line = fmt.Sprintf(line, photo)
+		}
+		fmt.Fprintln(&out, line)
 	} else {
 		e, label, details := found.copy.holder(key, kept.labelled[found.copy.kept[0].CopyID])
 		result["photoId"], result["copyId"], result[said.nameField] = e.PhotoID, e.CopyID, found.copy.name
@@ -706,6 +766,9 @@ func (c *cmd) traceResult(input string, key *records.Key, kept *keptPhotos, foun
 		msg.WriteString("\n")
 	}
 	fmt.Fprintf(&msg, "%s\n", said.caveat)
+	if advice := reasons[why].advice; advice != "" {
+		fmt.Fprintf(&msg, "%s\n", advice)
+	}
 	result["_stdoutText"], result["_stderr"] = out.String(), msg.String()
 	return result
 }

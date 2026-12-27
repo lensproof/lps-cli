@@ -16,6 +16,10 @@ package cli
 //   - After a lead it reports the lead although a later request failed, which may hide a match.
 //   - It sends a kept reference picture that is not a picture.
 //   - It retries outside the published table, or sends an Idempotency-Key that the routes refuse.
+//   - A none does not say why, or gives the wrong reason, so the person stops although a larger
+//     picture might do, or believes that records were compared that were not.
+//   - A none names a copy or a person, or a photo other than the first that looked like the
+//     picture, or reads as a match.
 
 import (
 	"bytes"
@@ -432,10 +436,13 @@ func TestTraceNoneHasItsOwnExitCode(t *testing.T) {
 		if m["verdict"] != "none" || m["copiesChecked"] != c.checked || len(h.api.requests()) != c.paths {
 			t.Errorf("%s: %v, sent %v", what, m, h.paths())
 		}
-		for _, field := range []string{"name", "unconfirmedName", "copyId", "photoId", "label"} {
+		for _, field := range []string{"name", "unconfirmedName", "copyId", "label"} {
 			if m[field] != nil {
 				t.Errorf("%s: none names a %s: %v", what, field, m[field])
 			}
+		}
+		if (m["photoId"] != nil) != (what == "no mark") {
+			t.Errorf("%s: photoId = %v", what, m["photoId"])
 		}
 		h.noSecrets("")
 		if code := h.run("trace", h.suspect); code != 12 || !strings.Contains(h.stdout.String(), "None") || !strings.Contains(h.stderr.String(), "can still be one of your copies") {
@@ -907,5 +914,242 @@ func TestTraceNeverSendsAKeptPictureThatIsNotOne(t *testing.T) {
 			t.Errorf("%s: %v", form, m)
 		}
 		h.nothingOf("not a picture")
+	}
+}
+
+const (
+	noLookalike = "None of the photos compared looks like this picture."
+	notCompared = "None of the records could be compared with this picture."
+	largerOne   = "If you have a larger or less cropped version of the picture, trace that one."
+)
+
+func looksLike(what string) string {
+	return "The picture looks like " + what + ", but no copy's mark could be read."
+}
+
+// saysNone traces the picture found, as JSON and as text, and checks why each says that no copy
+// was found. It gives the JSON answer.
+func (h *traceHarness) saysNone(why, line string, args ...string) map[string]any {
+	h.t.Helper()
+	args = append(args, h.suspect)
+	m := h.expect(exitNoMatch, "", args...)
+	if m["verdict"] != "none" || m["reason"] != why {
+		h.t.Errorf("%v with reason %v, want none with %s", m["verdict"], m["reason"], why)
+	}
+	h.noSecrets("")
+	if code := h.run(append([]string{"trace"}, args...)...); code != exitNoMatch {
+		h.t.Fatal(code, h.stderr.String())
+	}
+	if want := "None: no marked copy was found in this picture.\n" + line + "\n"; h.stdout.String() != want {
+		h.t.Errorf("%s: stdout = %q, want %q", why, h.stdout.String(), want)
+	}
+	if said := h.stderr.String(); !strings.Contains(said, "can still be one of your copies") || strings.Contains(said, largerOne) != (why == "no_mark") {
+		h.t.Errorf("%s: stderr = %q", why, said)
+	}
+	h.noSecrets("")
+	return m
+}
+
+func TestTraceSaysWhyItFoundNoCopy(t *testing.T) {
+	for what, c := range map[string]struct {
+		score float64
+		model string
+		shows bool
+		why   string
+		paths int
+	}{
+		"no photo is over the floor": {score: 0.54, model: "sscd-1", shows: true, why: "no_lookalike", paths: 1},
+		"no photo matches":           {score: 0.9, model: "sscd-1", why: "no_lookalike", paths: 2},
+		"a photo matches, no mark":   {score: 0.9, model: "sscd-1", shows: true, why: "no_mark", paths: 3},
+		"another fingerprint model":  {score: 0.9, model: "sscd-0", shows: true, why: "not_compared", paths: 1},
+	} {
+		h := newTraceHarness(t)
+		a := newShot(1, toward(c.score))
+		a.model = c.model
+		_, record := h.sealed(a, "local", label)
+		h.sealed(a, "local", "Sam")
+		if c.shows {
+			h.tr.shows = a.picture
+		}
+		line, photoID := noLookalike, any(nil)
+		switch c.why {
+		case "no_mark":
+			line, photoID = looksLike("photo "+record.PhotoID), record.PhotoID
+		case "not_compared":
+			line = notCompared
+		}
+		m := h.saysNone(c.why, line)
+		if m["photoId"] != photoID || m["photoName"] != nil {
+			t.Errorf("%s: photoId = %v, photoName = %v", what, m["photoId"], m["photoName"])
+		}
+		if n := len(h.api.requests()); n != 2*c.paths {
+			t.Errorf("%s: two traces sent %v", what, h.paths())
+		}
+	}
+}
+
+func TestTraceNamesThePhotoThatLooksLikeThePicture(t *testing.T) {
+	for _, form := range [][]string{nil, {"--plain-record"}} {
+		h := newTraceHarness(t)
+		a := newShot(1, toward(0.9))
+		_, copied := h.lpsCopy(a, append([]string{h.file("harbour.jpg", jpeg), "--for", label}, form...)...)
+		h.tr.shows = a.picture
+		m := h.saysNone("no_mark", looksLike("your photo harbour.jpg"))
+		if m["photoName"] != "harbour.jpg" || m["photoId"] != copied["photoId"] {
+			t.Errorf("%v: %v", form, m)
+		}
+	}
+
+	// Without details there is no file name to give, so the photo id says which photo it is.
+	stranger, _ := records.NewKey()
+	for what, keep := range map[string]func(h *traceHarness, s shot) string{
+		"a sealed label without details": func(h *traceHarness, s shot) string { _, r := h.sealed(s, "local", label); return r.PhotoID },
+		"a plain label without details":  func(h *traceHarness, s shot) string { _, r := h.plain(s, "local", label); return r.PhotoID },
+		"no label":                       func(h *traceHarness, s shot) string { _, r := h.sealed(s, "local", ""); return r.PhotoID },
+		"a label sealed to another key": func(h *traceHarness, s shot) string {
+			_, r := h.sealed(s, "local", "")
+			l, _ := stranger.SealLabel(r.PhotoID, r.CopyID, label)
+			h.store.AddLabel(l)
+			return r.PhotoID
+		},
+	} {
+		h := newTraceHarness(t)
+		a := newShot(1, toward(0.9))
+		id := keep(h, a)
+		h.tr.shows = a.picture
+		if m := h.saysNone("no_mark", looksLike("photo "+id)); m["photoId"] != id || m["photoName"] != nil {
+			t.Errorf("%s: %v", what, m)
+		}
+	}
+
+	// The name comes from any copy that has it, not only from the first one the store lists.
+	h := newTraceHarness(t)
+	a := newShot(1, toward(0.9))
+	photo := h.file("harbour.jpg", jpeg)
+	_, first := h.lpsCopy(a, photo, "--for", label)
+	_, second := h.lpsCopy(a, photo, "--for", "Sam Roe")
+	if second["copyId"].(string) < first["copyId"].(string) {
+		first = second
+	}
+	// The first gets a label as an earlier lps wrote it, without details.
+	old, err := h.key.SealLabel(first["photoId"].(string), first["copyId"].(string), label)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeLabel(t, h.labelPath(first), old)
+	h.tr.shows = a.picture
+	h.saysNone("no_mark", looksLike("your photo harbour.jpg"))
+}
+
+func TestTraceNoneNamesNoCopyAndNoPerson(t *testing.T) {
+	for why, c := range map[string]struct {
+		model string
+		shows bool
+	}{"no_mark": {"sscd-1", true}, "no_lookalike": {"sscd-1", false}, "not_compared": {"sscd-0", true}} {
+		h := newTraceHarness(t)
+		a := newShot(1, toward(0.9))
+		a.model = c.model
+		photo := h.file("harbour.jpg", jpeg)
+		never := []string{"Dana", "Sam Roe", "For:", "Made:", "Signed copy"}
+		for _, args := range [][]string{{photo, "--for", "Sam Roe", "--plain-record"}, {photo, "--for", label}} {
+			_, copied := h.lpsCopy(a, args...)
+			never = append(never, copied["copyId"].(string), copied["output"].(string))
+		}
+		if c.shows {
+			h.tr.shows = a.picture
+		}
+		m := h.expect(exitNoMatch, "", h.suspect)
+		if m["reason"] != why {
+			t.Errorf("reason = %v, want %s", m["reason"], why)
+		}
+		for _, field := range []string{"label", "copyId", "name", "unconfirmedName", "madeAt", "copyPath", "copyPathFound"} {
+			if v, there := m[field]; there {
+				t.Errorf("%s: none has %s = %v", why, field, v)
+			}
+		}
+		said := h.stdout.String()
+		h.run("trace", h.suspect)
+		said += h.stdout.String() + h.stderr.String()
+		for _, word := range never {
+			if strings.Contains(said, word) {
+				t.Errorf("%s: a none says %q:\n%s", why, word, said)
+			}
+		}
+		h.noSecrets("")
+	}
+}
+
+func TestTraceNamesTheFirstPhotoThatLookedLikeThePicture(t *testing.T) {
+	h := newTraceHarness(t)
+	a, b := newShot(1, toward(0.8)), newShot(2, toward(0.9))
+	_, first := h.sealed(a, "local", label)
+	name, second := h.sealed(b, "local", "Kim")
+	// /v1/matches picks a before b, although b's fingerprint scores higher.
+	h.tr.shows, h.tr.also = a.picture, [][]byte{b.picture}
+	m := h.saysNone("no_mark", looksLike("photo "+first.PhotoID))
+	if m["photoId"] != first.PhotoID || m["copiesChecked"] != 2.0 {
+		t.Errorf("%v", m)
+	}
+
+	// A mark in the second is the answer, and a match or a lead has no reason.
+	for _, c := range []struct {
+		marks []string
+		exit  int
+		field string
+	}{
+		{[]string{"none", "matched"}, exitOK, "name"},
+		{[]string{"none", "lead"}, exitLead, "unconfirmedName"},
+	} {
+		h.tr.marks, h.tr.asked = c.marks, 0
+		m := h.expect(c.exit, "", h.suspect)
+		if reason, there := m["reason"]; there || m["photoId"] != second.PhotoID || m[c.field] != name {
+			t.Errorf("%v: reason %v, %v", c.marks, reason, m)
+		}
+		h.tr.asked = 0
+		if code := h.run("trace", h.suspect); code != c.exit || strings.Contains(h.stdout.String(), "looks like") || strings.Contains(h.stderr.String(), largerOne) {
+			t.Errorf("%v: %d %s%s", c.marks, code, h.stdout.String(), h.stderr.String())
+		}
+	}
+}
+
+func TestTraceDidCompareWhenOnlySomeRecordsAreSkipped(t *testing.T) {
+	// The store lists photos by photo id, so the one skipped comes before and then after.
+	for _, skippedFirst := range []bool{true, false} {
+		h := newTraceHarness(t)
+		compared, old := newShot(1, toward(0.2)), newShot(2, toward(0.9))
+		old.model = "sscd-0"
+		for (records.PhotoID(old.key, "local") < records.PhotoID(compared.key, "local")) != skippedFirst {
+			old.key = photoKey()
+		}
+		h.sealed(compared, "local", "")
+		h.sealed(old, "local", "")
+		h.saysNone("no_lookalike", noLookalike)
+	}
+}
+
+func TestTraceRemoteNamesASavedPhotoByItsID(t *testing.T) {
+	h := newSavedHarness(t)
+	a := newShot(1, toward(0.9))
+	_, record := h.put(a)
+	h.tr.shows = a.picture
+	m := h.saysNone("no_mark", looksLike("photo "+record.PhotoID), "--remote")
+	if m["photoId"] != record.PhotoID || m["photoName"] != nil {
+		t.Errorf("%v", m)
+	}
+}
+
+func TestTraceNonePrintsAFileNameSafely(t *testing.T) {
+	name := "har" + hostile + "bour.jpg"
+	for _, form := range [][]string{nil, {"--plain-record"}} {
+		h := newTraceHarness(t)
+		a := newShot(1, toward(0.9))
+		h.lpsCopy(a, append([]string{h.file(name, jpeg), "--for", label}, form...)...)
+		h.tr.shows = a.picture
+		m := h.saysNone("no_mark", looksLike("your photo har]52;c;ZXZpbA==[2JXbour.jpg"))
+		if m["photoName"] != name {
+			t.Errorf("%v: photoName = %q", form, m["photoName"])
+		}
+		assertTerminalSafe(t, "trace stdout", h.stdout.String())
+		assertTerminalSafe(t, "trace stderr", h.stderr.String())
 	}
 }
