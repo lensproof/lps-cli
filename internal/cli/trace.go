@@ -89,8 +89,10 @@ type tracedPhoto struct {
 	saved string
 }
 
-// photoPrint is one kept fingerprint of a photo, with the reference picture beside it.
+// photoPrint is one kept fingerprint of a photo, with the reference picture beside it and the
+// photo id the two are kept under.
 type photoPrint struct {
+	id      string
 	model   string
 	numbers []float64
 	picture []byte
@@ -253,6 +255,7 @@ func openPrint(store records.Store, key *records.Key, e records.Entry) (photoKey
 	if len(photoKey) != 32 || !isPicture(fp.picture) || json.Unmarshal(numbers, &fp.numbers) != nil {
 		return nil, fp, fmt.Errorf("the record of photo %s lacks its key, fingerprint, or a JPEG or PNG picture", e.PhotoID)
 	}
+	fp.id = e.PhotoID
 	return photoKey, fp, nil
 }
 
@@ -297,7 +300,7 @@ func (k *keptPhotos) addSaved(saved []records.Record, key *records.Key) {
 		}
 		switch {
 		case err == nil:
-			fp.model = index.FingerprintModel
+			fp.id, fp.model = r.PhotoID, index.FingerprintModel
 			k.photos = append(k.photos, &tracedPhoto{prints: []photoPrint{fp}, saved: r.PhotoID})
 		case !slices.Contains(slices.Collect(maps.Values(k.unopened)), r.PhotoID): // not counted already
 			k.miss(r.PhotoID, r.PhotoID, err)
@@ -343,9 +346,11 @@ func (c *cmd) fetchSaved(ctx context.Context, client *api.Client, key *records.K
 	return nil
 }
 
-// lookalike is a photo that looks enough like the picture to compare closely.
+// lookalike is a kept picture of a photo that looks enough like the picture to compare closely,
+// and the photo id it is kept under.
 type lookalike struct {
 	photo   *tracedPhoto
+	id      string
 	picture []byte
 	score   float64
 }
@@ -368,30 +373,40 @@ func cosine(a, b []float64) (c float64, ok bool) {
 	return c, !math.IsNaN(c) && !math.IsInf(c, 0)
 }
 
-// shortlist scores each photo by its best fingerprint against any region of the picture, drops
-// those under matchFloor, and puts the best first. compared says whether any photo had a
-// fingerprint that can be compared. skipped counts the copies of photos with none, and one for
-// such a photo whose copies are not read.
+// shortlist scores each kept picture of each photo by the best of the fingerprints kept with
+// it, against any region of the picture, drops those under matchFloor, and puts the best first.
+// A photo kept with two pictures is compared with each, so that neither hides the other.
+// compared says whether any photo had a fingerprint that can be compared. skipped counts the
+// copies of photos with none, and one for such a photo whose copies are not read.
 func shortlist(photos []*tracedPhoto, model string, regions [][]float64) (best []lookalike, compared bool, skipped int) {
 	for _, p := range photos {
-		l, scored := lookalike{photo: p}, false
+		var pictures []lookalike
 		for _, fp := range p.prints {
 			for _, region := range regions {
 				if fp.model != model || len(fp.numbers) != len(region) {
 					continue
 				}
 				score, ok := cosine(region, fp.numbers)
-				if ok && (!scored || score > l.score) {
-					l.score, l.picture, scored = score, fp.picture, true
+				if !ok {
+					continue
+				}
+				switch i := slices.IndexFunc(pictures, func(l lookalike) bool { return bytes.Equal(l.picture, fp.picture) }); {
+				case i < 0:
+					pictures = append(pictures, lookalike{p, fp.id, fp.picture, score})
+				case score > pictures[i].score:
+					pictures[i].id, pictures[i].score = fp.id, score
 				}
 			}
 		}
-		compared = compared || scored
-		switch {
-		case !scored:
+		if len(pictures) == 0 {
 			skipped += max(len(p.copies), 1)
-		case l.score >= matchFloor-1e-12: // a cosine of exactly the floor can come out one bit under
-			best = append(best, l)
+			continue
+		}
+		compared = true
+		for _, l := range pictures {
+			if l.score >= matchFloor-1e-12 { // a cosine of exactly the floor can come out one bit under
+				best = append(best, l)
+			}
 		}
 	}
 	slices.SortStableFunc(best, func(a, b lookalike) int { return cmp.Compare(b.score, a.score) })
@@ -526,7 +541,7 @@ func namePhotos(f *failure, sent []lookalike) *failure {
 	}
 	var ids []string
 	for _, l := range sent {
-		ids = append(ids, l.photo.copies[0].kept[0].PhotoID)
+		ids = append(ids, l.id)
 	}
 	return f.hint("If the message is about a reference, it is one of these kept photos, in this order: " + strings.Join(ids, ", ") +
 		". `lps records delete <photoId>` removes every record of a photo here, and the next trace runs without it.")
@@ -564,6 +579,7 @@ func (c *cmd) traceOnline(ctx context.Context, client *api.Client, picture []byt
 	// The photo that looks most like the picture is not always the one the copy was made from,
 	// so until a mark matches, the rest are asked about without it.
 	suspect := picturePart("suspect", picture)
+	asked := map[*tracedPhoto]bool{}
 	for len(best) > 0 && out.verdict != verdictMatched {
 		parts := []formPart{suspect}
 		for _, l := range best {
@@ -589,6 +605,10 @@ func (c *cmd) traceOnline(ctx context.Context, client *api.Client, picture []byt
 		if f != nil {
 			return out, skipped, namePhotos(f, []lookalike{alike})
 		}
+		if asked[alike.photo] {
+			marks.checked = 0 // the same copies, asked about with another picture of the photo
+		}
+		asked[alike.photo] = true
 		out.add(marks)
 		best = slices.Delete(best, *match.BestIndex, *match.BestIndex+1)
 	}
