@@ -134,6 +134,20 @@ type harness struct {
 	secret   func(ctx context.Context, prompt string) (string, error)
 	// ctx is what a signal ends; Background when nil.
 	ctx context.Context
+	// clockMu guards now while the fake API moves it, with a request in flight.
+	clockMu sync.Mutex
+}
+
+func (h *harness) clock() time.Time {
+	h.clockMu.Lock()
+	defer h.clockMu.Unlock()
+	return h.now
+}
+
+func (h *harness) pass(d time.Duration) {
+	h.clockMu.Lock()
+	defer h.clockMu.Unlock()
+	h.now = h.now.Add(d)
 }
 
 func newHarness(t *testing.T, api *fakeAPI) *harness {
@@ -171,7 +185,7 @@ func (h *harness) run(args ...string) int {
 	}
 	return Run(ctx, args, Env{
 		Getenv:     func(k string) string { return h.vars[k] },
-		Now:        func() time.Time { return h.now },
+		Now:        h.clock,
 		Sleep:      sleep,
 		StdoutTTY:  h.tty || h.stdoutTTY,
 		StderrTTY:  h.tty || h.stderrTTY,
