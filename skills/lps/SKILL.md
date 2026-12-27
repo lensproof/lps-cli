@@ -18,11 +18,12 @@ the exit code and `error.code`, never on `error.message`.
   returns it. Free. Run it first.
 - `lps copy <photo> --for <label> --json` makes one marked copy of a JPEG or PNG for one
   recipient. Each copy is billed as one signature. It reports `output`, `photoId`, `copyId` and
-  `record`. The label stays on this computer.
+  `record`. The label, the photo's file name and the signed copy's path stay on this computer.
 - `lps trace <picture> --json` says which copy a picture came from. Not billed. It sends the
   picture, and for photos that look like it, their small reference pictures, a photo key and
-  copy names. It reports `verdict`, `photoId`, `copyId` and `label`. `--remote` also compares the
-  records saved with Lens Proof.
+  copy names. It reports `verdict`, `photoId`, `copyId` and `label`, and `photoName`, `madeAt`,
+  `copyPath` and `copyPathFound` when `lps copy` kept them. A copy made by an earlier version of
+  `lps` has none of these four. `--remote` also compares the records saved with Lens Proof.
 - `lps records list --json` lists the copies made on this computer. Offline, unless you add
   `--remote`, which lists the saved photos.
 - `lps records save --json` saves the sealed records with Lens Proof. Not billed. `photos` lists
@@ -64,8 +65,8 @@ A lead and a "none" are answers, so their JSON has `"ok": true`. Read `verdict` 
 - Never run `lps records rotate`. It reads two private key files and seals the records on this computer
   to the new one, so only the person runs it. Never delete an old key file: saved records, exports and
   backups can still need it.
-- Add `--plain-record` only when the person asks for it. It keeps the record and the label
-  unsealed on this computer.
+- Add `--plain-record` only when the person asks for it. It keeps the record, the label, the
+  photo's file name and the copy's path unsealed on this computer.
 - Never print, log, or commit a trace record, or the `name` or `unconfirmedName` that a trace
   reports.
 - Report a trace with its limits. A match says which copy a picture came from. It does not say who

@@ -64,6 +64,10 @@ made, the same photo and label again sends nothing and exits `7`. Add `--new-cop
 for another copy. [Marked copies](https://sign.lensproof.app/docs/copies) says what changes in the
 photo.
 
+`lps copy` also keeps the photo's file name, the signed copy's path and the time, beside who the
+copy is for. `lps trace` shows them, and says when no file is at that path any more. A copy made
+by an earlier version of `lps` has none of these.
+
 `lps trace` compares a picture with those records. It has three answers:
 
 | Answer | Exit | What it means |
@@ -84,7 +88,7 @@ What each command sends, and what is billed:
 | Every other `lps records` action | Nothing. | No. |
 
 - **The label stays here.** `--for` is never sent, and never put in a file name. The file name of
-  the photo is not sent either.
+  the photo and the path of the signed copy are not sent either.
 - **The records key file holds your private key.** That is `~/records-key.pem` above. `lps` reads
   it on this computer. It never sends, prints, or copies it, and it refuses a key file that other
   users can read. Lose the file and nobody can open your sealed records, Lens Proof included.
@@ -92,8 +96,9 @@ What each command sends, and what is billed:
   `~/.local/share/lps/records` on Linux. `LPS_RECORDS_DIR` names another folder. Back up this
   folder and the key file.
 - **`--plain-record` keeps the record and the label unsealed**, for use without a records key.
-  Only your user can read the files, but anyone who gets them can trace the photo's copies and see
-  who each copy is for. `lps records save` and `lps records export` leave them out.
+  The photo's file name and the copy's path are unsealed with them. Only your user can read the
+  files, but anyone who gets them can trace the photo's copies and see who each copy is for.
+  `lps records save` and `lps records export` leave them out.
 
 To save your records with Lens Proof as well, an organization admin first adds your public key and
 turns storage on in the [developer console](https://sign.lensproof.app/developers). Only approved
@@ -116,7 +121,8 @@ the rest.
 ### Changing the records key
 
 `lps records rotate` seals every photo record and label on this computer to a new key, in place. It
-sends nothing. The photo ids, the copy ids and your plain records stay as they are.
+sends nothing. A label moves with the file name and path kept beside it. The photo ids, the copy ids
+and your plain records stay as they are.
 
 ```sh
 lps records key new ~/records-key-new.pem  # make the new key, and back it up
@@ -125,7 +131,8 @@ lps records rotate --key-file ~/records-key.pem --to-key ~/records-key-new.pem
 ```
 
 1. Copy the records folder and both key files to a safe place first. Update every `lps` that uses this
-   folder to v0.2.2 or later: older versions do not wait for a rotation.
+   folder to v0.2.2 or later: older versions do not wait for a rotation. v0.2.2 cannot rotate a label
+   that has a file name and path beside it. It leaves that label on the old key and exits `5`.
 2. If your organization uses the console's Sealing key, an admin replaces it there before you rotate.
    `lps records key answer` with `--key-file ~/records-key-new.pem` answers its check.
 3. Point `LPS_RECORDS_KEY` at the new file everywhere you use `lps`, and then rotate. A copy made with

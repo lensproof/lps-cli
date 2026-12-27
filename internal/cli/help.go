@@ -59,11 +59,15 @@ can be lost, so no copy is sure to be traced. Each copy counts as one signature 
 like one.
 
 It sends the photo to POST /v1/copies, and the photo's own key when one is kept here. It never
-sends the label, the file name, or your records key.
+sends the label, the file name, the copy's path, or your records key.
 
 The trace record is written first, and then the copy. The record is a secret, and without it
 the copy can never be traced. It is sealed to your records key, a file that holds a private key
 and stays on this computer. Make one with lps records key new <file>, and back it up.
+
+With the label, lps keeps the photo's file name, the signed copy's absolute path and the time,
+sealed like the label, so that lps trace can show them. A copy made by an earlier version of
+lps has none of these.
 
 Flags:
   --for <label>            Who the copy is for. Required. It stays on this computer, sealed
@@ -72,9 +76,10 @@ Flags:
                            or in LPS_OUTPUT_DIR, as YYYY-MM-DD_<name>-copy-<id>.<ext>, with
                            the first 8 characters of the copy id. No file is ever replaced.
   --key-file <file>        Your records key file. Default: the path in LPS_RECORDS_KEY.
-  --plain-record           Keep the record and the label unsealed, in files only you can
-                           read. Anyone who reads them can trace the photo's copies and see
-                           who each is for. lps records save and export leave them out.
+  --plain-record           Keep the record, the label, the file name and the path unsealed,
+                           in files only you can read. Anyone who reads them can trace the
+                           photo's copies and see who each is for. lps records save and
+                           export leave them out.
   --new-copy               Make another copy for a label that already has one. Billed.
   --photo-key-from <file>  Use the photo key of this record, for a photo whose file changed.
                            Never use it for a different photo.
@@ -102,7 +107,7 @@ signature, and none of it is billed.
 It sends the picture to get its fingerprint. When photos of yours look like it, it sends the
 picture again with the small reference pictures of at most five of them. When one of those
 matches, it sends that photo's key and copy names too. Until a mark matches, it goes on to
-the next of the five. Labels and your records key are never sent.
+the next of the five. Labels, file names, paths and your records key are never sent.
 
   matched    A copy's mark was found. It says which copy, not who shared it, and it is not proof.
   lead       Unconfirmed. Only the public mark was read, which anyone can forge. It is not
@@ -112,6 +117,11 @@ the next of the five. Labels and your records key are never sent.
 The answer shows who the copy is for when this computer has its label, and the copy's name
 when it does not. The name is part of the trace record, so keep it private.
 
+With the label it shows what lps copy kept: the photo's file name (Photo), the day of the copy
+on this computer's clock (Made), and the signed copy's path (Signed copy), with "(not there
+now)" when no file is there. lps only looks for a file there, and never opens it. A copy made by
+an earlier version of lps has none of these, and neither has a copy known only from --remote.
+
 Flags:
   --remote              Also compare the records saved with Lens Proof, such as those of
                         copies made on another computer. Needs your records key. A copy that
@@ -120,9 +130,10 @@ Flags:
                         it, only unsealed records are compared.
   --json                Print one JSON object on stdout. "verdict" is matched, lead or none.
                         "photoId", "copyId" and "label" say which copy. Its name is in "name"
-                        for a match and "unconfirmedName" for a lead. "copiesChecked",
-                        "recordsNotOpened" and "recordsSkippedForModel" say how much was
-                        compared.
+                        for a match and "unconfirmedName" for a lead. "photoName",
+                        "madeAt", "copyPath" and "copyPathFound" are there when lps copy
+                        kept them. "copiesChecked", "recordsNotOpened" and
+                        "recordsSkippedForModel" say how much was compared.
   --timeout <duration>  Most time to spend, retries included. Default 5m.
 
 Exit codes: 0 matched, 11 lead, 12 none. The others are in lps help.
@@ -245,7 +256,8 @@ const recordsHelp = `Usage: lps records <action> [flags]
 
 A trace record is what it takes to trace one marked copy. These actions work on the records
 key file and on the records kept on this computer. Only save and --remote send anything: the
-sealed records, or a photo id, and never a label or a plain record. Nothing here is billed.
+sealed records, or a photo id, and never a label, a file name, a path or a plain record.
+Nothing here is billed.
 None prints a photo key, a private key, or a copy's name.
 
   lps records key new <file>                             Make a key pair. Writes the private key
@@ -261,8 +273,10 @@ None prints a photo key, a private key, or a copy's name.
   lps records save --org <orgId> --key-file <file>       Save the records here with Lens Proof.
                                                          Safe to run again.
   lps records export -o <new file>                       Write every sealed record and label to
-                                                         one file. Plain records are left out.
-                                                         --remote writes the saved records.
+                                                         one file, each label with the file name
+                                                         and path kept beside it. Plain records
+                                                         are left out. --remote writes the saved
+                                                         records.
   lps records delete <photoId>                           Delete one photo's records on this
                                                          computer. --remote deletes the saved
                                                          ones instead. Asks first.
@@ -273,8 +287,9 @@ The key file holds your private key. It is never sent. Lose it and nobody can op
 records, Lens Proof included, so back it up. No key file is ever replaced.
 
 rotate sends nothing. It replaces each sealed photo record and label here, one at a time, and only
-once the new file opens with the new key. It exits 0 only when all of them do. Photos already
-saved with Lens Proof stay on the old key, so keep the old key file.
+once the new file opens with the new key. It exits 0 only when all of them do. A label moves with
+the file name and path kept beside it. Photos already saved with Lens Proof stay on the old key,
+so keep the old key file.
 
 Saving needs your organization to have storage turned on in the developer console. A record
 sealed with the organization id "local" is sealed again for your organization as it is saved,
