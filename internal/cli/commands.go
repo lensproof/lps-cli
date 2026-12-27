@@ -38,7 +38,7 @@ func runValidate(ctx context.Context, c *cmd, args []string) (map[string]any, *f
 	c.subject = shorten(api.Printable(filepath.Base(input)))
 	var pending *pendingOutput
 	if reportPath != "" {
-		if pending, f = prepareOutput(input, reportPath, force); f != nil {
+		if pending, f = prepareOutput(input, reportPath, "--report", force); f != nil {
 			return nil, f
 		}
 		defer pending.abort()

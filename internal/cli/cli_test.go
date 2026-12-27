@@ -10,6 +10,8 @@ package cli
 //     file where the signed file should be.
 //   - An agent cannot tell outcomes apart: exit codes or JSON fields drift from the table.
 //   - It sends the key to a host that is not HTTPS.
+//   - It refuses an output and names a flag the command does not take, so the caller cannot
+//     fix the command.
 
 import (
 	"bytes"
@@ -630,6 +632,20 @@ func TestValidate(t *testing.T) {
 		}
 		if data, _ := os.ReadFile(path); string(data) != report {
 			t.Fatalf("report file = %q", data)
+		}
+	})
+	t.Run("a refused output is answered with the flag that set its path", func(t *testing.T) {
+		h := newHarness(t, nil)
+		in := h.file("a.jpg", signedJPEG)
+		old := h.file("old.json", []byte("keep"))
+		for _, set := range []struct{ command, flag string }{{"validate", "--report"}, {"sign", "-o"}} {
+			for code, path := range map[string]string{"output_exists": old, "output_is_input": in, "output_unwritable": filepath.Join(h.dir, "no", "out.json")} {
+				h.run(set.command, in, "--json", set.flag, path)
+				m := h.json()
+				if e, _ := m["error"].(map[string]any); errCode(m) != code || !strings.Contains(fmt.Sprint(e["hint"]), set.flag) {
+					t.Errorf("%s %s: %v", set.command, code, e)
+				}
+			}
 		}
 	})
 }

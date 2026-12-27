@@ -441,7 +441,7 @@ func (c *cmd) prepareCopyOutput(input, out string) (copyOutput, *failure) {
 	if _, err := os.Lstat(final); dir == "" && err == nil {
 		return copyOutput{}, fail(exitRefused, "output_exists", final+" already exists, and lps copy never replaces a file. Nothing was sent.").hint("Pass a path that does not exist, with -o.")
 	}
-	pending, f := prepareOutput(input, final, false)
+	pending, f := prepareOutput(input, final, "-o", false)
 	if f != nil {
 		return copyOutput{}, f
 	}

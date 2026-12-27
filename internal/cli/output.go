@@ -21,19 +21,20 @@ type pendingOutput struct {
 	mode  fs.FileMode
 }
 
-func prepareOutput(input, final string, force bool) (*pendingOutput, *failure) {
+// flag is the one that set final, which the hints name.
+func prepareOutput(input, final, flag string, force bool) (*pendingOutput, *failure) {
 	if same(input, final) {
 		return nil, fail(exitRefused, "output_is_input", "The output path is the input file. The CLI never overwrites the file it signs.").
-			hint("Pass a different path with -o.")
+			hint("Pass a different path with " + flag + ".")
 	}
 	if _, err := os.Lstat(final); err == nil && !force {
 		return nil, fail(exitRefused, "output_exists", final+" already exists. Nothing was sent.").
-			hint("Pass a different path with -o, or add --force to replace it.")
+			hint("Pass a different path with " + flag + ", or add --force to replace it.")
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(final), ".lps-*.tmp")
 	if err != nil {
 		return nil, fail(exitRefused, "output_unwritable", fmt.Sprintf("Cannot write to %s: %v. Nothing was sent.", filepath.Dir(final), unwrapPathErr(err))).
-			hint("Pass a path in a folder that exists and that you can write to, with -o.")
+			hint("Pass a path in a folder that exists and that you can write to, with " + flag + ".")
 	}
 	// The output takes the input's permission bits, so a private input stays private, minus
 	// what the umask takes away, so it never has more access than a new file would.

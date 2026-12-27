@@ -76,7 +76,7 @@ func runSign(ctx context.Context, c *cmd, args []string) (map[string]any, *failu
 		}
 	}
 	final := resolveOutput(input, out, format.Ext, c.env.Now())
-	pending, f := prepareOutput(input, final, force)
+	pending, f := prepareOutput(input, final, "-o", force)
 	if f != nil {
 		return nil, f
 	}
