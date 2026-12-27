@@ -1,0 +1,327 @@
+#!/usr/bin/env python3
+"""Drives the real lps binary against a stand-in API on this computer. See ../SKILL.md.
+
+verify up                          build lps, start the stand-in, print the export line
+verify doctor                      is this instance worth driving? read only
+verify lps NAME -- ARGS...         run lps and keep its command, output and exit code
+verify start NAME -- ARGS...       the same in the background
+verify arrived | kill NAME | wait NAME
+verify api next MODE...            how the next billed requests end: ok lose hold 429 500
+verify api workspace approved|starter
+verify ledger                      every billed request, and what was charged
+verify photo NAME                  make a small JPEG in the work folder, print its path
+verify down                        stop the stand-in, remove all but evidence/
+"""
+import base64, hashlib, http.client, http.server, json, os, re, secrets, shutil, signal, subprocess, sys, tempfile, threading, time
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[4]
+JPEG = base64.b64decode("/9j/2wCEABQODxIPDRQSEBIXFRQYHjIhHhwcHj0sLiQySUBMS0dARkVQWnNiUFVtVkVGZIhlbXd7gYKBTmCNl4x9lnN+gXwBFRcXHhoeOyEhO3xTRlN8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fP/AAAsIAEABAAEBEQD/xADSAAABBQEBAQEBAQAAAAAAAAAAAQIDBAUGBwgJCgsQAAIBAwMCBAMFBQQEAAABfQECAwAEEQUSITFBBhNRYQcicRQygZGhCCNCscEVUtHwJDNicoIJChYXGBkaJSYnKCkqNDU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6g4SFhoeIiYqSk5SVlpeYmZqio6Slpqeoqaqys7S1tre4ubrCw8TFxsfIycrS09TV1tfY2drh4uPk5ebn6Onq8fLz9PX29/j5+v/aAAgBAQAAPwDjRTxUgp4p4p4p4qQU8U8U8U8VIKeKeKeKeKkFPFPFPFPFSCninininipBTxTxTxTxXjgp4qQU8U8U8U8VIKeKeKeKeKkFPFPFPFPFSCninininipBTxTxTxTxUgp4p4p4p4rxwU8VIKeKeKeKeKkFPFPFPFPFSCninininipBTxTxTxTxUgp4p4p4p4qQU8U8U8U8V44KeKkFPFPFPFPFSCninininipBTxTxTxTxUgp4p4p4p4qQU8U8U8U8VIKeKeKeKeK8cFPFSCninininipBTxTxTxTxUgp4p4p4p4qQU8U8U8U8VIKeKeKeKeKkFPFPFPFPFeOCnipBTxTxTxTxUgp4p4p4p4qQU8U8U8U8VIKeKeKeKeKkFPFPFPFPFSCninininivHBTxUgp4p4p4p4qQU8U8U8U8VIKeKeKeKeKkFPFPFPFPFSCninininipBTxTxTxTxXjgp4qQU8U8U8U8VIKeKeKeKeKkFPFPFPFPFSCninininipBTxTxTxTxUgp4p4p4p4r/9k=")
+MODES = {"ok", "lose", "hold", "429", "500"}
+
+
+def comment(text):
+    """The JPEG with a comment segment, which is how the stand-in marks and signs a picture."""
+    data = text.encode()
+    return JPEG[:2] + b"\xff\xfe" + (len(data) + 2).to_bytes(2, "big") + data + JPEG[2:]
+
+
+def die(message):
+    sys.exit("verify: " + message)
+
+
+# ---- the stand-in API ----
+
+class Api:
+    def __init__(self, folder):
+        self.lock, self.folder = threading.Lock(), folder
+        self.next, self.workspace, self.sends, self.keys, self.held = [], "approved", [], {}, 0
+
+    def admit(self, path, key, digest):
+        """The published key rules: one free replay in 24 hours. A starter workspace bills every request."""
+        with self.lock:
+            mode = self.next.pop(0) if self.next else "ok"
+            known = self.keys.get(key) if self.workspace == "approved" else None
+            if mode in ("429", "500"):
+                outcome = "refused"
+            elif known is None:
+                outcome = "charged"
+                self.keys[key] = {"replayed": False}
+            elif not known["replayed"]:
+                outcome, known["replayed"] = "free replay", True
+            else:
+                mode, outcome = "409", "refused, key used"
+            self.sends.append({"path": path, "key": key, "file": digest[:12], "workspace": self.workspace, "answer": mode, "outcome": outcome})
+            (self.folder / "evidence" / "ledger.json").write_text(json.dumps(self.ledger(), indent=1))
+            return mode
+
+    def ledger(self):
+        return {"charges": sum(s["outcome"] == "charged" for s in self.sends), "sends": self.sends}
+
+
+def handler(api):
+    class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *_):
+            pass
+
+        def answer(self, status, body, kind="application/json", headers=()):
+            data = body if isinstance(body, bytes) else json.dumps(body).encode()
+            self.send_response(status)
+            for name, value in [("Content-Type", kind), ("Content-Length", str(len(data))), ("X-Request-Id", "stand-in-" + secrets.token_hex(4)), *headers]:
+                self.send_header(name, value)
+            self.end_headers()
+            self.wfile.write(data)
+
+        def refuse(self, status, code):
+            self.answer(status, {"error": {"code": code, "message": "The stand-in answers " + code + "."}}, headers=[("Retry-After", "1")] if status == 429 else ())
+
+        def do_GET(self):
+            if self.path == "/v1/usage":
+                self.answer(200, {"status": "trial" if api.workspace == "starter" else "approved"})
+            elif self.path == "/_ledger":
+                self.answer(200, api.ledger())
+            elif self.path == "/_held":
+                self.answer(200, {"held": api.held})
+            else:
+                self.refuse(404, "not_found")
+
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            if self.path.startswith("/_"):
+                asked = json.loads(body)
+                with api.lock:
+                    api.next += asked.get("next", [])
+                    api.workspace = asked.get("workspace", api.workspace)
+                return self.answer(200, {})
+            if self.path in ("/v1/sign", "/v1/copies"):
+                return self.billed(body)
+            if self.path == "/v1/fingerprints":
+                return self.answer(200, {"model": "sscd-1", "width": 256, "height": 64, "fingerprints": [{"region": {"x": 0, "y": 0, "width": 256, "height": 64}, "fingerprint": [1.0]}]})
+            if self.path == "/v1/matches":
+                return self.answer(200, {"matched": True, "bestIndex": 0, "score": 0.9, "basis": "visual_match_only", "notice": "Stand-in."})
+            if self.path == "/v1/traces":
+                # The picture carries its copy's name in a comment. The names asked about are in the copies part.
+                marks = set(re.findall(rb"copy=([0-9a-f]{64})", body))
+                named = [m.decode() for m in marks if body.count(m) > 1]
+                return self.answer(200, {"verdict": "matched", "name": named[0], "notice": "Stand-in."} if named else {"verdict": "none", "notice": "Stand-in."})
+            self.refuse(404, "not_found")
+
+        def billed(self, body):
+            mode = api.admit(self.path, self.headers.get("Idempotency-Key", ""), hashlib.sha256(body).hexdigest())
+            if mode == "429":
+                return self.refuse(429, "rate_limited")
+            if mode == "500":
+                return self.refuse(500, "internal_error")
+            if mode == "409":
+                return self.refuse(409, "idempotency_key_used")
+            if mode == "lose":
+                self.close_connection = True
+                return self.connection.shutdown(2)
+            if mode == "hold":
+                with api.lock:
+                    api.held += 1
+                self.connection.recv(1)  # returns when lps is gone
+                self.close_connection = True
+                return None
+            if self.path == "/v1/sign":
+                return self.answer(200, comment("signed"), "image/jpeg")
+            photo_key = self.headers.get("X-Lens-Photo-Key") or base64.b64encode(secrets.token_bytes(32)).decode()
+            name = secrets.token_hex(32)
+            trace = {"version": 1, "photoId": hashlib.sha256(photo_key.encode()).hexdigest()[:32], "key": photo_key, "name": name,
+                     "picture": base64.b64encode(JPEG).decode(), "fingerprintModel": "sscd-1", "fingerprint": [1.0]}
+            edge = secrets.token_hex(12)
+            form = b"".join(b'--%s\r\nContent-Disposition: form-data; name="%s"; filename="%s"\r\n\r\n%s\r\n' % (edge.encode(), part, part, data)
+                            for part, data in ((b"trace", json.dumps(trace).encode()), (b"copy", comment("copy=" + name)))) + b"--%s--\r\n" % edge.encode()
+            self.answer(200, form, "multipart/form-data; boundary=" + edge)
+    return Handler
+
+
+def serve(folder):
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler(Api(folder)))
+    (folder / "port").write_text(str(server.server_port))
+    server.serve_forever()
+
+
+# ---- the commands ----
+
+def folder():
+    path = os.environ.get("VERIFY_DIR") or die("VERIFY_DIR is not set. Run verify up, then the export line it prints.")
+    if not (Path(path) / "run.json").exists():
+        die(f"{path} was not made by verify up")
+    return Path(path)
+
+
+def ask(method, path, body=None):
+    port = int((folder() / "port").read_text())
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    c.request(method, path, json.dumps(body) if body is not None else None)
+    return json.loads(c.getresponse().read())
+
+
+def lps_env(d):
+    """All that lps gets. Its key is made for this run and works nowhere else."""
+    run = json.loads((d / "run.json").read_text())
+    return {"PATH": os.environ.get("PATH", ""), "TMPDIR": os.environ.get("TMPDIR", "/tmp"), "HOME": str(d / "home"),
+            "LPS_API_ORIGIN": f"http://127.0.0.1:{(d / 'port').read_text()}", "LPS_STATE_DIR": str(d / "state"),
+            "LPS_RECORDS_DIR": str(d / "records"), "LPS_RECORDS_KEY": str(d / "records-key.pem"),
+            "LENS_PROOF_SIGN_API_KEY": run["testKey"]}
+
+
+def ours(d):
+    """The pid of the stand-in, if that process is still the one this run started."""
+    pid = json.loads((d / "run.json").read_text())["pid"]
+    line = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True).stdout
+    return pid if f"_serve {d}" in line else None
+
+
+def up():
+    d = Path(tempfile.mkdtemp(prefix="verify-lps-")).resolve()
+    for sub in ("evidence", "home", "work"):
+        (d / sub).mkdir()
+    built = subprocess.run(["go", "build", "-o", str(d / "lps"), "./cmd/lps"], cwd=REPO)
+    if built.returncode:
+        die("lps does not build")
+    server = subprocess.Popen([sys.executable, __file__, "_serve", str(d)], start_new_session=True,
+                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=(d / "server.log").open("w"))
+    commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=REPO, capture_output=True, text=True).stdout.strip()
+    shape = "_".join(["lps", "live", secrets.token_hex(8), secrets.token_hex(22)[:43]])
+    (d / "run.json").write_text(json.dumps({"pid": server.pid, "commit": commit, "testKey": shape}))
+    (d / "run.json").chmod(0o600)
+    for _ in range(100):
+        if (d / "port").exists() and (d / "port").read_text():
+            break
+        time.sleep(0.05)
+    else:
+        die(f"the stand-in did not start, see {d}/server.log")
+    made = subprocess.run([d / "lps", "records", "key", "new", d / "records-key.pem"], env=lps_env(d), capture_output=True, text=True)
+    if made.returncode:
+        die("no records key: " + made.stderr)
+    print(f"export VERIFY_DIR={d}")
+
+
+def doctor():
+    d, bad = folder(), []
+    if not ours(d):
+        bad.append("the stand-in is not running")
+    else:
+        try:
+            ask("GET", "/v1/usage")
+        except OSError as e:
+            bad.append(f"the stand-in does not answer: {e}")
+    now = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=REPO, capture_output=True, text=True).stdout.strip()
+    built = json.loads((d / "run.json").read_text())["commit"]
+    if now != built:
+        bad.append(f"lps was built at {built}, and the checkout is at {now}")
+    newest = max((p.stat().st_mtime for top in ("cmd", "internal") for p in (REPO / top).rglob("*.go")), default=0)
+    if (d / "lps").exists() and newest > (d / "lps").stat().st_mtime:
+        bad.append("a Go file changed after lps was built")
+    if not bad and subprocess.run([d / "lps", "status", "--json"], env=lps_env(d), capture_output=True).returncode:
+        bad.append("lps status fails against the stand-in")
+    if bad:
+        die("not worth driving: " + "; ".join(bad))
+    print(f"ok: lps at {built}, the stand-in on port {(d / 'port').read_text()}")
+
+
+def record(d, name, args, code, out, err):
+    shown = re.sub(r"lps_live_\w+", "lps_live_...", out), re.sub(r"lps_live_\w+", "lps_live_...", err)
+    (d / "evidence" / f"{name}.txt").write_text(f"$ lps {' '.join(args)}\nexit {code}\n--- stdout\n{shown[0]}\n--- stderr\n{shown[1]}")
+    sys.stdout.write(shown[0])
+    sys.stderr.write(shown[1])
+    print(f"exit {code}  ({d}/evidence/{name}.txt)")
+
+
+def split(rest):
+    if len(rest) < 3 or rest[1] != "--" or not re.fullmatch(r"[a-z0-9-]+", rest[0]):
+        die("usage: verify lps|start NAME -- ARGS. NAME is lower case letters, digits and dashes")
+    return rest[0], rest[2:]
+
+
+def lps(rest):
+    d, (name, args) = folder(), split(rest)
+    r = subprocess.run([d / "lps", *args], env=lps_env(d), cwd=d / "work", capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    record(d, name, args, r.returncode, r.stdout, r.stderr)
+
+
+def start(rest):
+    d, (name, args) = folder(), split(rest)
+    # A small shell keeps the exit code, since verify itself ends here.
+    script = '"$@" >"$OUT.out" 2>"$OUT.err" & echo $! >"$OUT.pid"; wait $!; echo $? >"$OUT.code"'
+    subprocess.Popen(["/bin/sh", "-c", script, "sh", str(d / "lps"), *args], env={**lps_env(d), "OUT": str(d / name)}, cwd=d / "work",
+                     start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    (d / f"{name}.args").write_text(json.dumps(args))
+    print(f"started {name}")
+
+
+def arrived():
+    for _ in range(200):
+        if ask("GET", "/_held")["held"]:
+            return print("the request is at the API, and charged")
+        time.sleep(0.05)
+    die("no held request after 10 seconds")
+
+
+def kill(name):
+    d = folder()
+    pid = int((d / f"{name}.pid").read_text())
+    line = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True).stdout
+    if str(d / "lps") not in line:
+        die(f"{name} is not running")
+    os.kill(pid, signal.SIGKILL)
+    wait(name)
+
+
+def wait(name):
+    d = folder()
+    for _ in range(600):
+        if (d / f"{name}.code").exists() and (d / f"{name}.code").read_text().strip():
+            code = int((d / f"{name}.code").read_text())
+            return record(d, name, json.loads((d / f"{name}.args").read_text()), code, (d / f"{name}.out").read_text(), (d / f"{name}.err").read_text())
+        time.sleep(0.1)
+    die(f"{name} still runs after a minute")
+
+
+def api(rest):
+    if rest[:1] == ["next"] and rest[1:] and set(rest[1:]) <= MODES:
+        ask("POST", "/_next", {"next": rest[1:]})
+    elif rest[:1] == ["workspace"] and rest[1:] in (["approved"], ["starter"]):
+        ask("POST", "/_workspace", {"workspace": rest[1]})
+    else:
+        die("usage: verify api next ok|lose|hold|429|500... or verify api workspace approved|starter")
+
+
+def photo(name):
+    path = folder() / "work" / f"{name}.jpg"
+    path.write_bytes(comment("photo " + name))
+    print(path)
+
+
+def down():
+    d = folder()
+    pid = ours(d)
+    if pid:
+        os.kill(pid, signal.SIGTERM)
+    for p in d.iterdir():
+        if p.name != "evidence":
+            shutil.rmtree(p) if p.is_dir() else p.unlink()
+    print(f"stopped. The evidence is in {d}/evidence")
+
+
+def main():
+    command, rest = (sys.argv[1:2] or ["help"])[0], sys.argv[2:]
+    plain = {"up": up, "doctor": doctor, "arrived": arrived, "down": down, "ledger": lambda: print(json.dumps(ask("GET", "/_ledger"), indent=1))}
+    named = {"kill": kill, "wait": wait, "photo": photo}
+    if command in plain and not rest:
+        plain[command]()
+    elif command in named and len(rest) == 1:
+        named[command](rest[0])
+    elif command in ("lps", "start", "api"):
+        {"lps": lps, "start": start, "api": api}[command](rest)
+    elif command == "_serve" and len(rest) == 1:
+        serve(Path(rest[0]))
+    else:
+        sys.exit(__doc__)
+
+
+main()
