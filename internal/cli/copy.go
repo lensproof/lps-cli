@@ -31,6 +31,10 @@ type copyFlags struct {
 	plain, newCopy                                              bool
 }
 
+// maxLabel keeps a label far below the size at which the records folder refuses it, which would
+// be found only after the copy was billed.
+const maxLabel = 64 << 10
+
 type photoRef struct {
 	ids []string // every id this file's records may be kept under
 	key string
@@ -65,6 +69,8 @@ func runCopy(ctx context.Context, c *cmd, args []string) (map[string]any, *failu
 		return usage("lps copy needs --for <label>, to say who the copy is for.")
 	case !utf8.ValidString(cf.label):
 		return usage("--for is not UTF-8 text.")
+	case len(cf.label) > maxLabel:
+		return usage(fmt.Sprintf("--for is longer than %d bytes. Nothing was sent.", maxLabel))
 	case cf.aiSource != "" && !oneOf(cf.aiSource, aiSources):
 		return usage(fmt.Sprintf("--ai-source must be one of %s.", strings.Join(aiSources, ", ")))
 	case cf.aiOversight != "" && !oneOf(cf.aiOversight, aiOversights):

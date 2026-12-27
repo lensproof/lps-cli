@@ -1321,15 +1321,15 @@ func TestImportKeepsNothingItCouldNotReadBack(t *testing.T) {
 		})
 	}
 
-	t.Run("lps copy with a label too long to keep", func(t *testing.T) {
+	// lps copy refuses a longer label before it sends, so this one has to be kept once it is billed.
+	t.Run("the longest label that lps copy takes is kept", func(t *testing.T) {
 		h := newTraceHarness(t)
 		h.tr.copied = copyReply(t, h.trace(good, "org_01TEST"), nil, signedJPEG)
-		code := h.run("copy", h.file("harbour.jpg", jpeg), "--for", strings.Repeat("<", 1<<20), "--plain-record", "--json")
-		if code != exitInternal || errCode(h.json()) != "record_write_failed" {
-			t.Fatalf("exit %d %s", code, h.stdout.String())
+		if code := h.run("copy", h.file("harbour.jpg", jpeg), "--for", strings.Repeat("<", maxLabel), "--plain-record", "--json"); code != exitOK {
+			t.Fatalf("exit %d %.300s", code, h.stdout.String())
 		}
 		if code := h.run("records", "list", "--json"); code != exitOK {
-			t.Fatalf("records list: exit %d %s", code, h.stdout.String())
+			t.Fatalf("records list: exit %d %.300s", code, h.stdout.String())
 		}
 	})
 }

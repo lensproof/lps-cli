@@ -403,6 +403,8 @@ func TestCopyChecksEverythingBeforeItSends(t *testing.T) {
 	}{
 		{exitUsage, "usage", []string{h.photo}},
 		{exitUsage, "usage", []string{h.photo, "--for", " "}},
+		// It would be billed, and its label then found too large to keep.
+		{exitUsage, "usage", []string{h.photo, "--for", strings.Repeat("<", 1<<20)}},
 		{exitRefused, "unsupported_photo_type", []string{h.file("a.gif", []byte("GIF89a......")), "--for", label}},
 		{exitRefused, "output_exists", []string{h.photo, "--for", label, "-o", taken}},
 		{exitRefused, "output_unwritable", []string{h.photo, "--for", label, "-o", filepath.Join(h.dir, "missing", "c.jpg")}},
