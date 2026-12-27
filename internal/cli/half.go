@@ -7,6 +7,7 @@ package cli
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -48,6 +49,25 @@ func orgTexts(org string, picture []byte) iter.Seq[string] {
 		for n := 2; yield(aside + "-" + strconv.Itoa(n)); n++ {
 		}
 	}
+}
+
+// keptApart is the photo ids of the records of this photo key that are under no organization's
+// id. A second half of a key is kept under such an id, and who its copies are for counts as much.
+func keptApart(store records.Store, photoKey []byte, encoded string) (ids []string, err error) {
+	entries, err := store.List()
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range entries {
+		if e.Sealed {
+			if org := cmp.Or(e.Record.OrgID, e.Photo.OrgID); isLocal(org) && records.PhotoID(photoKey, org) == e.PhotoID {
+				ids = append(ids, e.PhotoID)
+			}
+		} else if p, err := store.PlainPhotoOf(e.PhotoID); err == nil && p.Key == encoded {
+			ids = append(ids, e.PhotoID)
+		}
+	}
+	return ids, nil
 }
 
 // traceHalf is the half that a trace record holds.

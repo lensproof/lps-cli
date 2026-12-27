@@ -362,7 +362,11 @@ func findPhotoKey(store records.Store, key *records.Key, digest, from string) (r
 		given = hexenc.EncodeToString(sum[:])
 	}
 	if raw, err := base64.StdEncoding.DecodeString(ref.key); err == nil && ref.key != "" {
-		ref.ids = append(ref.ids, records.PhotoID(raw, localOrg))
+		aside, err := keptApart(store, raw, ref.key)
+		if err != nil {
+			return ref, "", storeFailure(err)
+		}
+		ref.ids = append(append(ref.ids, records.PhotoID(raw, localOrg)), aside...)
 	}
 	slices.Sort(ref.ids)
 	ref.ids = slices.Compact(ref.ids)

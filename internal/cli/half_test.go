@@ -14,6 +14,7 @@ package cli
 //     imported copies that cannot be found.
 //   - A half that the API wrote again with other bytes is kept twice.
 //   - A half kept apart is saved with Lens Proof under an id that is no organization.
+//   - lps copy does not see who a copy kept apart is for, and bills that label again.
 //   - A photo of an export is kept with no copy, where it can stand in for one that comes later,
 //     and nothing says so.
 //   - lps says to delete a photo and import its records again, and the person then pays for a
@@ -308,6 +309,32 @@ func TestTheAdviceToDeleteAndImportSaysHowToKeepThePhotoKey(t *testing.T) {
 	m = run(exitRefused, "copy", photo, "--for", "Sam", "--photo-key-from", h.recordFile("from.json", from))
 	if _, hint := failureOf(m); errCode(m) != "photo_key_conflict" || !strings.Contains(hint, keepTheKey) {
 		t.Errorf("%v", m)
+	}
+}
+
+func TestCopyCountsTheLabelOfACopyKeptApart(t *testing.T) {
+	for what, flags := range map[string][]string{"sealed": nil, "unsealed": {"--plain-record"}} {
+		t.Run(what, func(t *testing.T) {
+			h := newTraceHarness(t)
+			mine := ownShot()
+			wrong := mine
+			wrong.picture = scene(7)
+			h.imports(exitOK, "", append(flags, h.recordFile("sender.json", h.trace(wrong, "org_SENDER")))...)
+			own := h.recordFile("own.json", h.trace(mine, "org_01TEST"))
+			m := h.imports(exitOK, "", append(flags, "--for", "Dana", own)...)
+			if listOf(t, m, "copies")[0]["photoId"] == records.PhotoID(mine.key, "local") {
+				t.Fatal("the copy was not kept apart, so this proves nothing")
+			}
+
+			h.tr.copied = copyReply(t, h.trace(mine, "org_01TEST"), nil, signedJPEG)
+			sent := len(h.api.requests())
+			h.stdout.Reset()
+			args := append(flags, "copy", h.file("edited.jpg", append(bytes.Clone(jpeg), 'x')), "--for", "Dana", "--photo-key-from", own, "--json")
+			args = append(args[len(flags):], flags...)
+			if code := h.run(args...); code != exitNeedsNewKey || errCode(h.json()) != "copy_exists" || len(h.api.requests()) != sent {
+				t.Errorf("exit %d\n%s", code, h.stdout.String())
+			}
+		})
 	}
 }
 
