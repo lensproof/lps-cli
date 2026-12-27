@@ -246,7 +246,7 @@ was sent. Run it again when the other one has finished.
 
 ### `photo_key_conflict` (exit 5)
 
-The records do not agree on the photo key of this photo. Nothing was sent.
+The records do not agree on this photo. Nothing was sent.
 
 - The record in `--photo-key-from` holds another key than the one this photo already has. Leave out
   `--photo-key-from`.
@@ -255,6 +255,10 @@ The records do not agree on the photo key of this photo. Nothing was sent.
   `lps records delete <photoId>` removes every record of that photo on this computer, not only the
   bad one. If some of them are your own, first run `lps records export -o <new file>`. Then delete the
   photo and import that file again. The export leaves out unsealed records.
+- From `lps records import` of an export, the photo kept here under this id has another picture or
+  fingerprint. One of the two is not the picture of this photo, so neither the photo in the file nor
+  its copies were imported. `lps records delete <photoId>` removes all its records here. Then import
+  your own file again.
 
 ### `record_write_failed` (exit 1)
 

@@ -38,6 +38,9 @@ the exit code and `error.code`, never on `error.message`.
   was skipped. That includes a `record_write_failed` from this command, which is not billed.
   `skipped` lists at most 100 things, and `skippedCount` counts them all. `photosWithoutCopies`
   counts photos left out because they have no marked copies to trace, which is not a failure.
+  `photosKeptWithoutCopies` counts photos kept from an export that held none of their copies.
+  `photo_key_conflict` from an import means that the photo here under that id has another picture
+  or fingerprint. Tell the person, and delete nothing without their yes.
   `--for <label>` names who the copies of trace records are for. Pass the paths, and do not open
   the files: a trace record is a secret. It needs a records key, as `lps copy` does. It does not
   read a file named `.pem`. Import only records from someone the person trusts, and ask when you do

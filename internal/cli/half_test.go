@@ -10,8 +10,12 @@ package cli
 //   - The hint names a photo id to delete that is not the one whose picture was sent.
 //   - lps copy or import joins a copy to a wrong half that came first, so the copy's own is never
 //     kept and lps trace cannot find it.
+//   - An export of one's own is taken although another half is under its id, and lps says that it
+//     imported copies that cannot be found.
 //   - A half that the API wrote again with other bytes is kept twice.
 //   - A half kept apart is saved with Lens Proof under an id that is no organization.
+//   - A photo of an export is kept with no copy, where it can stand in for one that comes later,
+//     and nothing says so.
 
 import (
 	"bytes"
@@ -19,6 +23,7 @@ import (
 	"image"
 	"image/color"
 	stdjpeg "image/jpeg"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -295,6 +300,59 @@ func cornered(t *testing.T, picture []byte) []byte {
 		t.Fatal(err)
 	}
 	return b.Bytes()
+}
+
+func TestAnExportIsNotJoinedToAnotherHalf(t *testing.T) {
+	h := newTraceHarness(t)
+	mine := ownShot()
+	export, kept := h.exportOf(h.key, mine)
+	photoID := kept[0].PhotoID
+	name, err := records.OpenCopy(mine.key, kept[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The sender's file holds a photo's part and no copy, under the id of one's own.
+	wrong := mine
+	wrong.picture = scene(7)
+	alone, err := h.key.Seal("org_01TEST", h.trace(wrong, "org_01TEST"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alone.Copy, alone.CopyID = "", ""
+	sender := h.recordFile("sender.json", records.Export{Version: 1, Records: []records.Record{alone}, Labels: []records.Label{}})
+	m := h.imports(exitOK, "", sender)
+	if m["photosKeptWithoutCopies"] != 1.0 || !strings.Contains(notices(m), "Kept 1 photo for which the file had no copy") {
+		t.Errorf("%v", m)
+	}
+
+	before := recordsFiles(t, h.store)
+	file := h.recordFile("own.json", export)
+	m = h.imports(exitRefused, "photo_key_conflict", file)
+	message, hint := failureOf(m)
+	if !strings.Contains(message, photoID) || !strings.Contains(hint, "not the picture of this photo") ||
+		!strings.Contains(hint, "`lps records delete "+photoID+"`") || !strings.Contains(hint, "import your own file again") {
+		t.Errorf("message %q, hint %q", message, hint)
+	}
+	// The photo and its copy are each named, and nothing of either is kept, the label included.
+	if tally(t, m) != [4]int{0, 0, 0, 2} || m["photosKeptWithoutCopies"] != 0.0 || !maps.Equal(recordsFiles(t, h.store), before) {
+		t.Errorf("%v", m)
+	}
+
+	if code := h.run("records", "delete", photoID, "--yes"); code != exitOK {
+		t.Fatal(code, h.stderr.String())
+	}
+	m = h.imports(exitOK, "", file)
+	if tally(t, m) != [4]int{1, 0, 1, 0} || m["photosKeptWithoutCopies"] != 0.0 {
+		t.Errorf("%v", m)
+	}
+	copied := records.Trace{Key: h.keys[0], Name: name}
+	h.finds(mine, copied)
+
+	// One sealed again, of the same half, is no conflict.
+	again, _ := h.exportOf(h.key, mine)
+	if m = h.imports(exitOK, "", h.recordFile("again.json", again)); tally(t, m) != [4]int{1, 0, 1, 0} {
+		t.Errorf("%v", m)
+	}
 }
 
 func TestAHalfKeptApartIsSavedAsALocalOneIs(t *testing.T) {

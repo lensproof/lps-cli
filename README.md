@@ -125,7 +125,10 @@ file or a record that it cannot use is named and skipped, the rest are kept, and
 Running the same command again is safe.
 
 A trace record can have the photo key of a photo here and another picture or fingerprint. It is then
-kept beside it under another photo id, and `lps trace` compares both. `lps copy` does the same.
+kept beside it under another photo id, and `lps trace` compares both. `lps copy` does the same. A
+photo of an export cannot move to another id, so it is skipped with its copies, with
+`photo_key_conflict`. When an export holds a photo and none of its copies, the photo is kept and
+import says so.
 
 Import records only from someone you trust. The sender decides who a copy is said to be for, and
 someone with your public records key can seal a label for a copy that has none. Imported records are

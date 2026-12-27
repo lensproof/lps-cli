@@ -71,6 +71,7 @@ type importer struct {
 	skipped            []importSkip // the first maxListed of them
 	skippedCount       int
 	unmarked           int      // photos with no marked copies, which have nothing to trace
+	noCopy             int      // photos kept for which their export held no copy
 	first              *failure // why the first thing was skipped
 	traced             bool     // a trace record was imported, whose file holds its secrets unsealed
 }
@@ -180,6 +181,12 @@ func (im *importer) answer(stopped *failure) (map[string]any, *failure) {
 	case im.unmarked > 1:
 		c.note(fmt.Sprintf("Left out %d photos with no marked copies. There is nothing in them to trace.", im.unmarked))
 	}
+	switch {
+	case im.noCopy == 1:
+		c.note("Kept 1 photo for which the file had no copy. lps trace compares it with every picture it is given.")
+	case im.noCopy > 1:
+		c.note(fmt.Sprintf("Kept %d photos for which the file had no copy. lps trace compares them with every picture it is given.", im.noCopy))
+	}
 	if im.traced {
 		c.note("The trace record files that were imported still hold the secret records unsealed. Keep them somewhere safe, or delete them.")
 	}
@@ -197,7 +204,7 @@ func (im *importer) answer(stopped *failure) (map[string]any, *failure) {
 	}
 	result := map[string]any{"action": "import", "copiesKept": im.kept, "alreadyHere": im.here, "labelsKept": im.labels,
 		"copies": im.copies, "skipped": im.skipped, "skippedCount": im.skippedCount,
-		"photosWithoutCopies": im.unmarked}
+		"photosWithoutCopies": im.unmarked, "photosKeptWithoutCopies": im.noCopy}
 
 	ended := stopped
 	if ended == nil && im.skippedCount > 0 {
@@ -452,7 +459,8 @@ func (im *importer) export(ctx context.Context, path string, r io.Reader) *failu
 	}
 	var copies []records.Record
 	var labels []records.Label
-	failed := map[string]*failure{} // why a photo, by its id, or a copy, by both ids, was not kept
+	failed := map[string]*failure{}                        // why a photo, by its id, or a copy, by both ids, was not kept
+	added, hasCopy := map[string]bool{}, map[string]bool{} // by photo id: newly kept, and with a copy in the file
 	skipCopy := func(rec records.Record, f *failure) {
 		if records.IsID(rec.PhotoID) && records.IsID(rec.CopyID) {
 			failed[rec.PhotoID+"/"+rec.CopyID] = f
@@ -466,8 +474,15 @@ func (im *importer) export(ctx context.Context, path string, r io.Reader) *failu
 	// millions of them takes no memory.
 	err := records.ReadExport(r, func(rec records.Record) error {
 		isPhoto := rec.Photo != "" || rec.Index != ""
+		if rec.Copy != "" || rec.CopyID != "" {
+			hasCopy[rec.PhotoID] = true
+		}
 		if isPhoto {
-			if f := im.keepPhoto(rec); f != nil {
+			kept, f := im.keepPhoto(ctx, rec)
+			if kept {
+				added[rec.PhotoID] = true
+			}
+			if f != nil {
 				if records.IsID(rec.PhotoID) {
 					failed[rec.PhotoID] = f
 				}
@@ -499,6 +514,12 @@ func (im *importer) export(ctx context.Context, path string, r io.Reader) *failu
 	}
 	if err != nil {
 		im.skip(path, unreadable(err))
+	}
+
+	for id := range added {
+		if !hasCopy[id] {
+			im.noCopy++
+		}
 	}
 
 	first := len(im.copies)
@@ -559,39 +580,63 @@ func (im *importer) labelsHere() (map[string]string, error) {
 	return labels, err
 }
 
-// keepPhoto keeps a photo's part of an export as it is. One that is here stays.
-func (im *importer) keepPhoto(rec records.Record) *failure {
+// keepPhoto keeps a photo's part of an export as it is. One that is here stays, and when it is
+// not the same half the one in the file is refused. kept says that this call added it.
+func (im *importer) keepPhoto(ctx context.Context, rec records.Record) (kept bool, f *failure) {
 	if !records.IsID(rec.PhotoID) {
-		return unreadable(errNotAsWritten)
+		return false, unreadable(errNotAsWritten)
 	}
 	rec.CopyID, rec.Copy = "", ""
 	if err := im.key.CheckPhoto(rec); err != nil {
-		return openFailure(err)
+		return false, openFailure(err)
 	}
 	photoKey, picture, err := im.key.OpenPhoto(rec)
 	if err != nil {
-		return openFailure(err)
+		return false, openFailure(err)
 	}
 	if photoKey == nil {
-		return errUnmarked
+		return false, errUnmarked
 	}
 	if _, ok := usablePicture(picture); !ok {
-		return fail(exitRefused, "record_unreadable", "Its picture is not a JPEG that lps trace can send, so it was not imported.")
+		return false, fail(exitRefused, "record_unreadable", "Its picture is not a JPEG that lps trace can send, so it was not imported.")
 	}
-	switch _, err := im.store.SealedOf(rec.PhotoID, ""); {
+	there, err := im.store.SealedOf(rec.PhotoID, "")
+	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		if err := im.store.Add(rec); err != nil {
-			return notKept("record", err)
+			return false, notKept("record", err)
 		}
+		return true, nil
 	case err != nil:
-		return unreadable(err)
+		return false, unreadable(err)
 	}
-	return nil
+	index, err := im.key.OpenIndex(rec)
+	if err != nil {
+		return false, openFailure(err)
+	}
+	own := photoPrint{model: index.FingerprintModel, picture: picture}
+	_ = json.Unmarshal(index.Fingerprint, &own.numbers)
+	// One here that does not open is for keepCopy to refuse.
+	_, here, err := openPrint(im.store, im.key, records.Entry{PhotoID: rec.PhotoID, Sealed: true, Photo: there})
+	if err != nil {
+		return false, nil
+	}
+	// The error is that ctx ended, which the caller sees for itself.
+	if same, err := sameHalf(ctx, here, own); err != nil || same {
+		return false, nil
+	}
+	f = fail(exitRefused, "photo_key_conflict", "The photo kept here under this id has another picture or fingerprint, so neither this one nor its copies were imported.")
+	return false, f.hint("One of the two is not the picture of this photo. `lps records delete " + rec.PhotoID + "` removes all its records here. " +
+		"Then import your own file again.")
 }
 
 // keepCopy keeps one copy of an export, once it opens with the key of the photo's part that is
 // here. kept is false for a copy that is here already.
 func (im *importer) keepCopy(rec records.Record, photoKeys map[string][]byte, failed map[string]*failure) (kept bool, f *failure) {
+	// The copies of a refused half are not put beside the one that is here.
+	if f := failed[rec.PhotoID]; f != nil && f.Code == "photo_key_conflict" {
+		return false, f
+	}
 	photoKey, opened := photoKeys[rec.PhotoID]
 	if !opened {
 		photo, err := im.store.SealedOf(rec.PhotoID, "")
