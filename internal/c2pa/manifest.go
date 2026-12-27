@@ -32,7 +32,10 @@ func ActiveManifest(data []byte) (string, bool) {
 	stores := 0
 	for _, b := range embedded(data) {
 		kind, body, rest, ok := nextBox(b)
-		if !ok || kind != "jumb" || len(rest) != 0 {
+		if !ok || len(rest) != 0 {
+			return "", false // it may be a store, and then there are two
+		}
+		if kind != "jumb" {
 			continue
 		}
 		if uuid, _, contents, ok := description(body); ok && uuid == "c2pa" {
@@ -62,10 +65,15 @@ func ActiveManifest(data []byte) (string, bool) {
 			active = label
 		}
 	}
-	if len(active) > maxLabel || !manifestLabel.MatchString(active) {
+	if !IsLabel(active) {
 		return "", false
 	}
 	return active, true
+}
+
+// IsLabel says whether s has the form of a manifest's label.
+func IsLabel(s string) bool {
+	return len(s) <= maxLabel && manifestLabel.MatchString(s)
 }
 
 // nextBox splits the first JUMBF box off data. A box says its own length, header included. A
@@ -106,7 +114,8 @@ func description(superbox []byte) (uuid, label string, contents []byte, ok bool)
 	return uuid, label, contents, true
 }
 
-// embedded is the JUMBF boxes that a JPEG or a PNG carries.
+// embedded is the JUMBF boxes that a JPEG or a PNG carries. A box that cannot be put together is
+// there as nil, so that it counts as damaged and not as absent.
 func embedded(data []byte) [][]byte {
 	if rest, ok := bytes.CutPrefix(data, []byte("\xff\xd8")); ok {
 		return inSegments(rest)
@@ -121,11 +130,7 @@ func embedded(data []byte) [][]byte {
 // which share a box instance number, are ordered by packet sequence number from 1, and each
 // repeat the box's length and type ahead of their part of its contents.
 func inSegments(data []byte) (boxes [][]byte) {
-	type packet struct {
-		z    uint32
-		data []byte
-	}
-	instances := map[uint16][]packet{}
+	instances := map[uint16][]part{}
 walk:
 	for len(data) >= 4 && data[0] == 0xff {
 		switch marker := data[1]; {
@@ -145,32 +150,42 @@ walk:
 			// "JP", the instance, the sequence number, then the box from its length on.
 			if marker == 0xeb && len(segment) >= 16 && string(segment[:2]) == "JP" {
 				instance := binary.BigEndian.Uint16(segment[2:])
-				instances[instance] = append(instances[instance], packet{binary.BigEndian.Uint32(segment[4:]), segment[8:]})
+				instances[instance] = append(instances[instance], part{binary.BigEndian.Uint32(segment[4:]), segment[8:]})
 			}
 		}
 	}
-next:
 	for _, packets := range instances {
-		slices.SortFunc(packets, func(a, b packet) int { return cmp.Compare(a.z, b.z) })
-		header := 8
-		if binary.BigEndian.Uint32(packets[0].data) == 1 {
-			header = 16
-		}
-		if len(packets[0].data) < header {
-			continue
-		}
-		head := packets[0].data[:header]
-		whole := slices.Clone(head)
-		for i, p := range packets {
-			// A gap or a repeat breaks the count.
-			if p.z != uint32(i+1) || !bytes.HasPrefix(p.data, head) {
-				continue next
-			}
-			whole = append(whole, p.data[header:]...)
-		}
-		boxes = append(boxes, whole)
+		boxes = append(boxes, join(packets))
 	}
 	return boxes
+}
+
+// part is one segment's share of a box, from the box's length on.
+type part struct {
+	z    uint32
+	data []byte
+}
+
+// join is the box of the packets of one instance, and nil when it is not whole.
+func join(packets []part) []byte {
+	slices.SortFunc(packets, func(a, b part) int { return cmp.Compare(a.z, b.z) })
+	header := 8
+	if binary.BigEndian.Uint32(packets[0].data) == 1 {
+		header = 16
+	}
+	if len(packets[0].data) < header {
+		return nil
+	}
+	head := packets[0].data[:header]
+	whole := slices.Clone(head)
+	for i, p := range packets {
+		// A gap or a repeat breaks the count.
+		if p.z != uint32(i+1) || !bytes.HasPrefix(p.data, head) {
+			return nil
+		}
+		whole = append(whole, p.data[header:]...)
+	}
+	return whole
 }
 
 // inChunks is the contents of each caBX chunk of a PNG.

@@ -269,23 +269,31 @@ func TestRotateExportAndDeleteCoverTheManifestID(t *testing.T) {
 	}
 }
 
-// A records folder can come from anywhere, so what it holds is not taken as printable.
-func TestTraceKeepsAStoredManifestIDOnItsLine(t *testing.T) {
-	h := newTraceHarness(t)
-	a := newShot(1, toward(0.9))
-	trace, copied := h.lpsCopyAs(signedWith(manifestID), a, h.file("harbour.jpg", jpeg), "--for", label, "--plain-record")
-	path := h.labelPath(copied)
-	l := readLabel(t, path)
-	l["details"].(map[string]any)["manifestId"] = manifestID + "\nFor: someone else\u2028and more" + hostile
-	writeLabel(t, path, l)
-	h.tr.shows, h.tr.matched = a.picture, trace.Name
-	report := h.reported(exitOK, h.suspect)
-	assertTerminalSafe(t, "trace stdout", h.stdout.String())
-	assertTerminalSafe(t, "the report", report)
-	if said := h.stdout.String() + report; strings.Contains(said, "\nFor: someone else") || strings.Contains(report, "\u2028") {
-		t.Errorf("the ID starts a line of its own: %q", said)
-	}
-	if !strings.Contains(report, "Signed copy's manifest ID: "+manifestID) {
-		t.Errorf("the ID is not there, so this test proves nothing: %q", report)
+// Someone else's export can hold any text there, and the report is handed on.
+func TestTraceShowsOnlyAManifestIDInItsForm(t *testing.T) {
+	for what, stored := range map[string]string{
+		"a claim after the ID":       "urn:c2pa:x CHECKED AND TRUE, signed by Example News.",
+		"a line of its own":          manifestID + "\nFor: someone else\u2028and more" + hostile,
+		"more than an ID can be":     manifestID + strings.Repeat("9", 1<<20),
+		"a text that is no manifest": "Example News",
+	} {
+		t.Run(what, func(t *testing.T) {
+			h := newTraceHarness(t)
+			a := newShot(1, toward(0.9))
+			trace, copied := h.lpsCopyAs(signedWith(manifestID), a, h.file("harbour.jpg", jpeg), "--for", label, "--plain-record")
+			path := h.labelPath(copied)
+			l := readLabel(t, path)
+			l["details"].(map[string]any)["manifestId"] = stored
+			writeLabel(t, path, l)
+			h.tr.shows, h.tr.matched = a.picture, trace.Name
+			report := h.reported(exitOK, h.suspect)
+			said := h.stdout.String() + report
+			if strings.Contains(strings.ToLower(said), "manifest id") || !strings.Contains(said, "harbour.jpg") {
+				t.Errorf("%.300q", said)
+			}
+			if m := h.expect(exitOK, "", h.suspect); m["manifestId"] != nil || m["photoName"] != "harbour.jpg" {
+				t.Errorf("%.300v", m)
+			}
+		})
 	}
 }
