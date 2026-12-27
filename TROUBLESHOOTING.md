@@ -266,6 +266,11 @@ The API made the copy, and lps could not keep its trace record. A copy without a
 traced, so lps did not write the copy either. It may be billed. Fix the records folder, then run the
 same command again, without `--new-copy`.
 
+A message that a record under a photo id has another photo key means that a file there is in the way.
+`lps records delete <photoId>` removes every record of that photo here. If some of them are your own,
+first run `lps records export -o <new file>`, and import that file after the delete. The export leaves
+out unsealed records.
+
 From `lps records import` it exits `5`, and `skipped` names the file whose record or label could not
 be kept. Nothing was sent or billed. A record or a label that would be too large to read back is
 refused, and nothing of the refused one is written. Fix what the message says, then run the import

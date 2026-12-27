@@ -592,7 +592,9 @@ func keepTrace(ctx context.Context, store records.Store, key *records.Key, ref p
 	if key == nil {
 		// A photo's file that is there stays, so it has to be of this key: before a copy is
 		// written beside it, and once it has been.
-		otherKey := errors.New("the photo is kept under this id with another key")
+		otherKey := func(id string) error {
+			return fmt.Errorf("the record kept under photo %s has another photo key, and `lps records delete %s` removes all records of that photo here", id, id)
+		}
 		ids := func(yield func(string) bool) {
 			if !yield(a.trace.PhotoID) {
 				return
@@ -610,11 +612,11 @@ func keepTrace(ctx context.Context, store records.Store, key *records.Key, ref p
 				return "", "", err
 			}
 			if err == nil && records.PhotoID(photoKey, sealed.OrgID) != id {
-				return "", "", otherKey
+				return "", "", otherKey(id)
 			}
 			there, err := store.PlainPhotoOf(id)
 			if err == nil && there.Key != a.trace.Key {
-				return "", "", otherKey
+				return "", "", otherKey(id)
 			}
 			if err == nil {
 				same, err := joins(ctx, store, nil, records.Entry{PhotoID: id}, own)
@@ -633,7 +635,7 @@ func keepTrace(ctx context.Context, store records.Store, key *records.Key, ref p
 		}
 		there, err := store.PlainPhotoOf(a.trace.PhotoID)
 		if err == nil && there.Key != a.trace.Key {
-			err = otherKey
+			err = otherKey(a.trace.PhotoID)
 		}
 		if err != nil {
 			return "", "", err

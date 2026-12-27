@@ -218,13 +218,10 @@ func TestImportOfAConsoleRecordLetsTraceSayWhoTheCopyIsFor(t *testing.T) {
 			if m["action"] != "import" || tally(t, m) != [4]int{1, 0, 1, 0} {
 				t.Fatalf("%v", m)
 			}
-			// The organization is not in the file: a sealed record is kept under "local", and a
-			// plain one under the id it came with.
+			// The organization is not in the file, and the id it claims is its sender's word, so the
+			// record is kept under "local", sealed or not.
 			sealed := c.flags == nil
-			photoID := trace.PhotoID
-			if sealed {
-				photoID = records.PhotoID(a.key, "local")
-			}
+			photoID := records.PhotoID(a.key, "local")
 			row := map[string]any{"photoId": photoID, "copyId": copyIDOf(trace), "label": "Dana Reyes", "file": file}
 			if rows := listOf(t, m, "copies"); len(rows) != 1 || !maps.Equal(rows[0], row) {
 				t.Errorf("copies = %v, want %v", rows, row)
@@ -656,38 +653,45 @@ func TestImportLeavesWhatIsHereAsItIs(t *testing.T) {
 		})
 	}
 
-	t.Run("a plain record of another photo key under its id", func(t *testing.T) {
-		h, a, _, _ := setup(t)
-		_, kept := h.plain(a, "org_01TEST", "Kim Poe")
-		other := h.trace(newShot(2, toward(0.2)), "org_01TEST")
-		other.PhotoID = kept.PhotoID
-		before := recordsFiles(t, h.store)
-		m := h.imports(exitRefused, "record_write_failed", "--plain-record", h.recordFile(consoleFile, other))
-		// Neither the copy nor its label: a record that is not kept has no label.
-		if tally(t, m) != [4]int{0, 0, 0, 1} || !maps.Equal(recordsFiles(t, h.store), before) {
-			t.Errorf("%v, files %v", m, slices.Sorted(maps.Keys(recordsFiles(t, h.store))))
-		}
-	})
-
-	t.Run("a plain record of another photo key under the id of a sealed photo", func(t *testing.T) {
-		h, a, _, _ := setup(t)
-		_, kept := h.sealed(a, "org_01TEST", "Kim Poe")
-		other := h.trace(newShot(2, toward(0.2)), "org_01TEST")
-		other.PhotoID = kept.PhotoID
-		file := h.recordFile(consoleFile, other)
-		before := recordsFiles(t, h.store)
-		// It needs no records key to see that the photo here is of another key.
-		for range 2 {
-			m := h.imports(exitRefused, "record_write_failed", "--plain-record", file)
-			if tally(t, m) != [4]int{0, 0, 0, 1} || !maps.Equal(recordsFiles(t, h.store), before) {
-				t.Errorf("%v, files %v", m, slices.Sorted(maps.Keys(recordsFiles(t, h.store))))
+	for what, keep := range map[string]func(h *traceHarness, a shot) string{
+		"a plain photo": func(h *traceHarness, a shot) string { _, t := h.plain(a, "org_01TEST", "Kim Poe"); return t.PhotoID },
+		"a sealed photo": func(h *traceHarness, a shot) string {
+			_, r := h.sealed(a, "org_01TEST", "Kim Poe")
+			return r.PhotoID
+		},
+	} {
+		t.Run("a plain record that claims the id of "+what+" of another photo key", func(t *testing.T) {
+			h, a, _, _ := setup(t)
+			claimed := keep(h, a)
+			b := newShot(2, toward(0.2))
+			other := h.trace(b, "org_01TEST")
+			other.PhotoID = claimed
+			before := recordsFiles(t, h.store)
+			m := h.imports(exitOK, "", "--plain-record", h.recordFile(consoleFile, other))
+			if tally(t, m) != [4]int{1, 0, 1, 0} || listOf(t, m, "copies")[0]["photoId"] != records.PhotoID(b.key, "local") {
+				t.Errorf("%v", m)
+			}
+			after := recordsFiles(t, h.store)
+			for path, data := range before {
+				if after[path] != data {
+					t.Errorf("%s changed", path)
+				}
 			}
 			delete(h.vars, "LPS_RECORDS_KEY")
-		}
-		// A plain record of the photo's own key is kept beside it.
+			// A plain record of the kept photo's own key goes in beside it.
+			m = h.imports(exitOK, "", "--plain-record", h.recordFile(consoleFile, h.trace(a, "org_01TEST")))
+			if tally(t, m) != [4]int{1, 0, 1, 0} {
+				t.Errorf("%v", m)
+			}
+		})
+	}
+
+	t.Run("a plain copy of a photo kept unsealed here joins it under its id", func(t *testing.T) {
+		h, a, _, _ := setup(t)
+		_, kept := h.plain(a, "org_01TEST", "Kim Poe")
 		m := h.imports(exitOK, "", "--plain-record", h.recordFile(consoleFile, h.trace(a, "org_01TEST")))
-		if tally(t, m) != [4]int{1, 0, 1, 0} {
-			t.Errorf("%v", m)
+		if tally(t, m) != [4]int{1, 0, 1, 0} || listOf(t, m, "copies")[0]["photoId"] != kept.PhotoID {
+			t.Errorf("%v, want photo %s", m, kept.PhotoID)
 		}
 	})
 

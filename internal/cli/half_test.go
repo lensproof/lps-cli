@@ -244,6 +244,26 @@ func TestACopyIsKeptWithItsOwnHalfBesideAnother(t *testing.T) {
 	})
 }
 
+// An id that is taken by another photo key is named, with how to free it.
+func TestAPlainRecordThatCannotBeKeptSaysWhichPhotoIsInTheWay(t *testing.T) {
+	h := newTraceHarness(t)
+	mine := ownShot()
+	answer := h.trace(mine, "org_01TEST")
+	planted := h.trace(newShot(2, toward(0.2)), "org_01TEST")
+	planted.PhotoID = answer.PhotoID
+	if err := h.store.AddPlain(planted); err != nil {
+		t.Fatal(err)
+	}
+	h.tr.copied = copyReply(t, answer, nil, signedJPEG)
+	photo := h.file("photo.jpg", jpeg)
+	code := h.run("copy", photo, "--for", "Dana", "--plain-record", "--json")
+	message, _ := failureOf(h.json())
+	if code != exitInternal || !strings.Contains(message, "under photo "+answer.PhotoID+" has another photo key") ||
+		!strings.Contains(message, "`lps records delete "+answer.PhotoID+"`") {
+		t.Errorf("exit %d, message %q", code, message)
+	}
+}
+
 func TestOnlyTheSameHalfIsJoined(t *testing.T) {
 	mine := ownShot()
 	if again := sceneOf(1, 256, 64, 60); bytes.Equal(again, mine.picture) {

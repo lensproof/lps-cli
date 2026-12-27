@@ -357,6 +357,19 @@ func (im *importer) trace(ctx context.Context, path string, data []byte) *failur
 		return nil
 	}
 
+	if im.key == nil {
+		// The photo id in the file is its sender's word. It stands only when an unsealed photo of
+		// this key and half is kept under it already.
+		claimed := false
+		if there, err := im.store.PlainPhotoOf(t.PhotoID); err == nil && there.Key == t.Key {
+			if claimed, err = joins(ctx, im.store, nil, records.Entry{PhotoID: t.PhotoID}, traceHalf(t)); err != nil {
+				return importStopped(ctx)
+			}
+		}
+		if !claimed {
+			t.PhotoID = records.PhotoID(photoKey, localOrg)
+		}
+	}
 	photoID, _, err := keepTrace(ctx, im.store, im.key, ref, copyAnswer{trace: t, copyID: copyID})
 	if err != nil {
 		if f := importStopped(ctx); f != nil {
