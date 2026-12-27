@@ -13,18 +13,41 @@
   user can read the saved key with `security find-generic-password -s lens-proof-sign-cli
   -a <origin> -w` and no prompt. The keychain protects the key at rest and from other users,
   not from your own other programs.
-- Idempotency-Keys, one small JSON file per file signed, in the user cache folder
-  (`LPS_STATE_DIR` overrides it, and must be an absolute path). A folder the CLI creates is
-  mode 0700, and each file is 0600. An existing folder that group or others can write is
-  refused; one that others can only read keeps its permissions, so they can list the file
-  names (hashes) but not read the files. A file is named by the SHA-256 of the API origin and
-  the input, and holds the key, when it was sent, whether it was delivered, and the output
-  path.
+- Idempotency-Keys, one small JSON file per file signed or copy made, in the user cache folder
+  (`LPS_STATE_DIR` overrides it, and must be an absolute path). A folder the CLI creates is mode
+  0700, and each file is 0600. An existing folder that group or others can write is refused; one
+  that others can only read keeps its permissions, so they can list the file names but not read
+  the files. A signed file's entry is named by the SHA-256 of the API origin and the input. A
+  copy's entry is named by the SHA-256 of the origin and the photo, and a random part, so
+  someone who has the exact photo can see that copies of it were made. An entry holds the
+  Idempotency-Key, when it was sent, whether it was delivered, the copy's id and the output
+  path, unsealed. A copy's path holds the photo's file name unless you chose another with
+  `--output`, so do not put who the copy is for in that path if it matters to you. Which copy
+  the entry is for, and so who it is for, is sealed to your records key. With `--plain-record`
+  it is a SHA-256 instead, which someone who has the photo and can read the file can check a
+  guess against. An entry that an lps before v0.5.0 left has such a hash as its name, until the
+  same `lps copy` runs again or it is removed. The empty file `copies.lock` keeps two runs
+  apart. A write that is cut off can leave such an entry behind as a hidden `.entry-` file,
+  which nothing removes.
 - One marker per API origin and key, named by the SHA-256 of the origin and the key's public
   ID (never the secret), saying usage answered "approved" and when. It lets a batch skip
   repeated usage calls and counts for 24 hours.
-- Journal entries and markers, readable or not, are removed 30 days after their last use.
+- Entries and markers, readable or not, are removed by the first `lps sign` or `lps copy` that runs
+  more than 30 days after their last use. Nothing removes them when lps does not run, and
+  `lps records delete` does not touch them.
+- Trace records of the marked copies, until you delete them, in the lps folder of your user data
+  folder (`LPS_RECORDS_DIR` overrides it). A record holds a small picture of the photo, its
+  fingerprint, and the secret key and name that trace its copies. Beside each record are who the
+  copy is for, the photo's file name, the copy's absolute path and the time. All of it is sealed
+  to your records key. With `--plain-record` none of it is sealed, and the files are readable by
+  your user only. The folder's `index` and `locks` have the SHA-256 of each photo as a name,
+  unsealed, so someone who has a photo can see that it has records here.
+- Your records key, a private key in the file that you named in `lps records key new`. It is not
+  encrypted. lps writes it with mode 0600, never sends it and never replaces it. Anyone who has it
+  can open your sealed records.
 - A signed copy keeps the input's permission bits, minus what your umask removes.
+- The files you ask for, such as a report from `lps trace --report` or an export of the records.
+  A report is not sealed and names who the copy is for.
 - Nothing else. The CLI sends no telemetry and checks for no updates.
 
 ## Network

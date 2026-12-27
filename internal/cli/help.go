@@ -67,7 +67,9 @@ and stays on this computer. Make one with lps records key new <file>, and back i
 
 With the label, lps keeps the photo's file name, the signed copy's absolute path and the time,
 sealed like the label, so that lps trace can show them. A copy made by an earlier version of
-lps has none of these.
+lps has none of these. The path is also in a small unsealed file in the state folder, which stops
+a second charge. The first lps copy or lps sign that runs more than 30 days after the last use of
+that file removes it.
 
 Flags:
   --for <label>            Who the copy is for. Required. It stays on this computer, sealed
@@ -76,8 +78,8 @@ Flags:
                            or in LPS_OUTPUT_DIR, as YYYY-MM-DD_<name>-copy-<id>.<ext>, with
                            the first 8 characters of the copy id. No file is ever replaced.
   --key-file <file>        Your records key file. Default: the path in LPS_RECORDS_KEY.
-  --plain-record           Keep the record, the label, the file name and the path unsealed,
-                           in files only you can read. Anyone who reads them can trace the
+  --plain-record           Keep the record, the label, the file name, the path and the time
+                           unsealed, in files only you can read. Anyone who reads them can trace the
                            photo's copies and see who each is for. lps records save and
                            export leave them out.
   --new-copy               Make another copy for a label that already has one. Billed.
@@ -131,9 +133,10 @@ Flags:
   --key-file <file>     Your records key file. Default: the path in LPS_RECORDS_KEY. Without
                         it, only unsealed records are compared.
   --report <path>       Also write the answer to a small text file, to keep or to hand on. It
-                        names who the copy is for, so share it with care. It has the names of
-                        the picture and the signed copy, never their folders or the copy's
-                        name. A trace that fails writes nothing.
+                        names who the copy is for, so share it with care. It has the file
+                        names of your photo, the signed copy and the picture, never their
+                        folders or the copy's name. A none can name your photo too. A trace
+                        that fails writes nothing.
   --force               Replace the report file if it exists. The picture is never replaced.
   --json                Print one JSON object on stdout. "verdict" is matched, lead or none.
                         "photoId", "copyId" and "label" say which copy. Its name is in "name"
@@ -290,7 +293,9 @@ None prints a photo key, a private key, or a copy's name.
                                                          records.
   lps records delete <photoId>                           Delete one photo's records on this
                                                          computer. --remote deletes the saved
-                                                         ones instead. Asks first.
+                                                         ones instead. Asks first. The copies'
+                                                         paths stay in the state folder for a
+                                                         time: see lps help copy.
   lps records rotate --to-key <new key file>             Seal the records here again, from your
                                                          old key to a new one. Safe to run again.
 
@@ -325,6 +330,7 @@ Flags:
   --json                Print one JSON object on stdout. For save, "photos" lists what is saved,
                         "skipped" the photos the API refused, each with its "code", and
                         "plainLeftOut" counts the plain records that stayed here. For rotate,
-                        "skipped" lists what it could not seal again, and it then exits 5.
+                        "skipped" lists what it could not seal again, and it then exits 5, and
+                        "copiesMoved" counts the copies in the state folder it moved.
   --timeout <duration>  Most time to spend, retries included. Default 5m.
 `

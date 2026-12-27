@@ -67,8 +67,8 @@ photo.
 `lps copy` also keeps the photo's file name, the signed copy's path and the time, beside who the
 copy is for. `lps trace` shows them, and says when no file is at that path any more. A copy made
 by an earlier version of `lps` has none of these. They are sealed like the label. The copy's path is
-also in the small unsealed file that stops a second charge, which is removed 30 days after its last
-use.
+also in the small unsealed file that stops a second charge. The first `lps copy` or `lps sign` that
+runs more than 30 days after the last use of that file removes it. `lps records delete` does not.
 
 `lps trace` compares a picture with those records. It has three answers:
 
@@ -89,8 +89,8 @@ A none also says why. With `--json`, `reason` is one of these:
 
 `lps trace found.jpg --report result.txt` also writes the answer to a small text file, to keep or
 to hand to someone. The report names who the copy is for, so share it with care. It has the
-picture's SHA-256 and the file names of the picture and the signed copy, never their folders, the
-copy's name or a key. Only your user can read the file that `lps` writes, and `--force` replaces a
+picture's SHA-256 and the file names of your photo, the signed copy and the picture, never their
+folders, the copy's name or a key. When the answer is none, it can still name your photo. Only your user can read the file that `lps` writes, and `--force` replaces a
 report that is already there.
 
 What each command sends, and what is billed:
@@ -137,9 +137,10 @@ the rest.
 
 ### Changing the records key
 
-`lps records rotate` seals every photo record and label on this computer to a new key, in place. It
-sends nothing. A label moves with the file name and path kept beside it. The photo ids, the copy ids
-and your plain records stay as they are.
+`lps records rotate` seals every photo record and label on this computer to a new key, in place, and
+moves the entries of unfinished copies in the state folder to it. It sends nothing. A label moves
+with the file name and path kept beside it. The photo ids, the copy ids and your plain records stay
+as they are.
 
 ```sh
 lps records key new ~/records-key-new.pem  # make the new key, and back it up
