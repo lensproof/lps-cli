@@ -353,9 +353,9 @@ exports and old backups still need it.
 
 ### `records_busy` (exit 6)
 
-`lps records rotate` cannot run at the same time as `lps copy`, `lps records import` or
-`lps records delete`. This command waited for the other one until `--timeout`, and then stopped. It sent
-nothing and changed nothing. Run it again when the other one has finished.
+`lps records rotate` and `lps records delete` cannot run at the same time as each other, or as
+`lps copy` or `lps records import`. This command waited for the other one until `--timeout`, and then
+stopped. It sent nothing and changed nothing. Run it again when the other one has finished.
 
 ## Saved records
 

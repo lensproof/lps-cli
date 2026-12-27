@@ -14,6 +14,7 @@ package cli
 //   - It prints a photo key, the records key, a copy's name or a picture, or leaves a label or a
 //     key readable in a sealed folder.
 //   - It runs beside lps records rotate, and a record ends up on the old key.
+//   - It runs beside lps records delete, and leaves a copy without its photo's part.
 //   - It is stopped part way, and running it again does not finish.
 //   - It keeps a copy under a second photo id, so lps copy, save or delete miss a part of it.
 //   - A file name or a label sends control sequences to the terminal.
@@ -1403,6 +1404,40 @@ func TestImportAndRotateDoNotInterleave(t *testing.T) {
 	}
 	defer unlock()
 	h.imports(exitOK, "", "--timeout", "2s", file)
+}
+
+// An import writes a photo's part and then its copies, so a delete between the two would leave
+// copies that nothing can read.
+func TestImportAndDeleteDoNotInterleave(t *testing.T) {
+	h := newTraceHarness(t)
+	trace := h.trace(newShot(1, toward(0.9)), "local")
+	file := h.recordFile(consoleFile, trace)
+	h.imports(exitOK, "", file)
+	before := recordsFiles(t, h.store)
+
+	// Delete waits for a run that shares the records, as an import and a copy do.
+	unlock, err := h.store.ShareStore(context.Background(), func() {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := h.run("records", "delete", trace.PhotoID, "--yes", "--json", "--timeout", "300ms"); code != exitTryLater {
+		t.Fatalf("delete: exit %d\n%s", code, h.stdout.String())
+	}
+	if m := h.json(); errCode(m) != "records_busy" || waits(m) != 1 || !maps.Equal(recordsFiles(t, h.store), before) {
+		t.Errorf("%v", m)
+	}
+	unlock()
+
+	// And an import waits for a delete, and says which commands it may be waiting for.
+	release := holdStore(t, h.store)
+	m := h.imports(exitTryLater, "records_busy", "--timeout", "300ms", file)
+	if message, _ := failureOf(m); !strings.Contains(message, "delete") || !strings.Contains(message, "rotate") || !strings.Contains(notices(m), "delete") {
+		t.Errorf("message %q, notices %q", message, notices(m))
+	}
+	release()
+	if code := h.run("records", "delete", trace.PhotoID, "--yes"); code != exitOK || len(recordsFiles(t, h.store)) != 0 {
+		t.Errorf("delete: exit %d %s", code, h.stderr.String())
+	}
 }
 
 func TestImportStoppedPartWayFinishesWhenRunAgain(t *testing.T) {

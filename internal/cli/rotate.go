@@ -52,7 +52,7 @@ func (c *cmd) recordsRotate(ctx context.Context, rf recordsFlags, store records.
 		}
 		return nil, nothingToRotate(store.Dir, moved)
 	}
-	unlock, f := c.lockStore(ctx, store.HoldStore, "Waiting for the other lps runs that use these records.", "Another lps is still using these records.", "Nothing was changed.")
+	unlock, f := c.holdStore(ctx, store, "Nothing was changed.")
 	if f != nil {
 		return nil, f
 	}

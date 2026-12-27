@@ -427,13 +427,14 @@ func (s Store) Lock(ctx context.Context, digest string, waiting func()) (unlock 
 // storeLock is the lock on the whole store. No file's lock has this name: theirs are 64 hex digits.
 const storeLock = "store"
 
-// ShareStore waits until no Rotate holds the store, beside any number of other sharers. A copy
-// and a delete share it, because Rotate replaces every sealed file under them.
+// ShareStore waits until nothing holds the store, beside any number of other sharers. A copy
+// and an import share it, because Rotate replaces every sealed file under them, and a delete
+// takes away a photo's files.
 func (s Store) ShareStore(ctx context.Context, waiting func()) (unlock func(), err error) {
 	return s.flock(ctx, storeLock, syscall.LOCK_SH, waiting)
 }
 
-// HoldStore waits until nothing else holds the store, for Rotate.
+// HoldStore waits until nothing else holds the store, for Rotate and for a delete.
 func (s Store) HoldStore(ctx context.Context, waiting func()) (unlock func(), err error) {
 	return s.flock(ctx, storeLock, syscall.LOCK_EX, waiting)
 }

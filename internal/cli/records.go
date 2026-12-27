@@ -199,9 +199,14 @@ func (c *cmd) lockStore(ctx context.Context, take func(context.Context, func()) 
 	return nil, storeFailure(err)
 }
 
-// shareStore keeps lps records rotate out until the returned unlock is called.
+// shareStore keeps lps records rotate and delete out until the returned unlock is called.
 func (c *cmd) shareStore(ctx context.Context, store records.Store, left string) (func(), *failure) {
-	return c.lockStore(ctx, store.ShareStore, "Waiting for lps records rotate to finish.", "lps records rotate is still changing these records.", left)
+	return c.lockStore(ctx, store.ShareStore, "Waiting for lps records rotate or delete to finish.", "lps records rotate or delete is still changing these records.", left)
+}
+
+// holdStore keeps every other lps run off these records until the returned unlock is called.
+func (c *cmd) holdStore(ctx context.Context, store records.Store, left string) (func(), *failure) {
+	return c.lockStore(ctx, store.HoldStore, "Waiting for the other lps runs that use these records.", "Another lps is still using these records.", left)
 }
 
 // keyPath is the key file named by --key-file or else LPS_RECORDS_KEY, or "".
@@ -513,8 +518,9 @@ func (c *cmd) recordsDelete(ctx context.Context, rf recordsFlags, store records.
 			return map[string]any{"action": "delete", "photoId": photoID, "deleted": false, "_stderr": "Nothing was deleted.\n"}, nil
 		}
 	}
-	// A rotation running beside this could put a file back after it was deleted.
-	unlock, f := c.shareStore(ctx, store, "Nothing was deleted.")
+	// A rotation running beside this could put a file back after it was deleted, and an import
+	// could write copies whose photo's part this then takes away.
+	unlock, f := c.holdStore(ctx, store, "Nothing was deleted.")
 	if f != nil {
 		return nil, f
 	}
