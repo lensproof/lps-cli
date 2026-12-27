@@ -109,7 +109,8 @@ signature, and none of it is billed.
 It sends the picture to get its fingerprint. When photos of yours look like it, it sends the
 picture again with the small reference pictures of at most five of them. When one of those
 matches, it sends that photo's key and copy names too. Until a mark matches, it goes on to
-the next of the five. Labels, file names, paths and your records key are never sent.
+the next of the five. Labels, file names, paths and your records key are never sent. For a copy
+made in the Sign console or on another computer, lps records import reads its record file first.
 
   matched    A copy's mark was found. It says which copy, not who shared it, and it is not proof.
   lead       Unconfirmed. Only the public mark was read, which anyone can forge. It is not
@@ -284,6 +285,9 @@ None prints a photo key, a private key, or a copy's name.
                                                          record. The result is a secret.
   lps records list                                       List the copies on this computer.
                                                          --remote lists the saved photos.
+  lps records import <file>...                           Read record files into the records here, to
+                                                         trace copies made in the Sign console or on
+                                                         another computer.
   lps records save --org <orgId> --key-file <file>       Save the records here with Lens Proof.
                                                          Safe to run again.
   lps records export -o <new file>                       Write every sealed record and label to
@@ -302,6 +306,14 @@ None prints a photo key, a private key, or a copy's name.
 The key file holds your private key. It is never sent. Lose it and nobody can open your sealed
 records, Lens Proof included, so back it up. No key file is ever replaced.
 
+import takes a trace record, as the console saves it and lps records open writes it, or a file of
+lps records export, and it tells them apart by what they hold. It sends nothing, needs no API key,
+and nothing is billed. It never changes or deletes a file, and it never reads a .pem file. A trace
+record is sealed to your records key, or kept unsealed with --plain-record. An export needs your
+records key, and takes neither --for nor --plain-record. A copy that is here already stays as it
+is, and gets the label when it has none. What import cannot use it names and skips, keeps the rest,
+and exits 5. A trace record file still holds its secrets unsealed, so keep it safe or delete it.
+
 rotate sends nothing. It replaces each sealed photo record and label here, one at a time, and only
 once the new file opens with the new key. It exits 0 only when all of them do. A label moves with
 the file name and path kept beside it. Photos already saved with Lens Proof stay on the old key,
@@ -317,8 +329,9 @@ save more time, such as --timeout 1h.
 
 Flags:
   --key-file <file>     The records key file. Default: the path in LPS_RECORDS_KEY. key answer,
-                        seal and open need it, and save for "local" records. list uses it to
-                        show who each copy is for. For rotate: the old key file.
+                        seal and open need it, save for "local" records, and import unless
+                        --plain-record. list uses it to show who each copy is for. For rotate:
+                        the old key file.
   --to-key <file>       For rotate: the new key file.
   -o, --output <file>   A new file for seal, open and export.
   --org <id>            Your organization id. For save: overrides the id from GET /v1/usage
@@ -327,10 +340,18 @@ Flags:
   --remote              For list, export and delete: work on the records saved with Lens Proof.
   --key-id <id>         For seal: refuse unless the key file has this key id.
   --yes                 For delete: do not ask. Needed with --json, or when there is no terminal.
+  --for <label>         For import: who the copies are for, for every trace record in the command.
+                        Default: the person in the file name, as the console writes it. It stays on
+                        this computer.
+  --plain-record        For import: keep trace records and labels unsealed, as lps copy
+                        --plain-record does.
   --json                Print one JSON object on stdout. For save, "photos" lists what is saved,
                         "skipped" the photos the API refused, each with its "code", and
                         "plainLeftOut" counts the plain records that stayed here. For rotate,
                         "skipped" lists what it could not seal again, and it then exits 5, and
-                        "copiesMoved" counts the copies in the state folder it moved.
+                        "copiesMoved" counts the copies in the state folder it moved. For
+                        import, "copies" lists each copy with its "photoId", "copyId", "label" and
+                        "file", "copiesKept", "alreadyHere" and "labelsKept" count them, and
+                        "skipped" names each file it could not use, with its "code".
   --timeout <duration>  Most time to spend, retries included. Default 5m.
 `

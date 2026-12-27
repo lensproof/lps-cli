@@ -18,6 +18,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/lensproof/lps-cli/internal/api"
 	"github.com/lensproof/lps-cli/internal/records"
@@ -31,9 +32,12 @@ const (
 )
 
 type recordsFlags struct {
-	output, org, keyID, keyFile, toKey string
-	yes, remote                        bool
+	output, org, keyID, keyFile, toKey, label string
+	yes, remote, plain                        bool
 }
+
+// oneOrMore is the args of an action that takes one argument or more.
+const oneOrMore = -1
 
 // recordsActions are the flags each action takes, besides --json and --timeout.
 var recordsActions = map[string]struct {
@@ -49,6 +53,7 @@ var recordsActions = map[string]struct {
 	"export":     {0, []string{"o", "output", "remote"}},
 	"delete":     {1, []string{"yes", "remote"}},
 	"rotate":     {0, []string{"key-file", "to-key"}},
+	"import":     {oneOrMore, []string{"for", "plain-record", "key-file"}},
 }
 
 func runRecords(ctx context.Context, c *cmd, args []string) (map[string]any, *failure) {
@@ -62,6 +67,8 @@ func runRecords(ctx context.Context, c *cmd, args []string) (map[string]any, *fa
 	set.StringVar(&rf.toKey, "to-key", "", "")
 	set.BoolVar(&rf.yes, "yes", false, "")
 	set.BoolVar(&rf.remote, "remote", false, "")
+	set.StringVar(&rf.label, "for", "", "")
+	set.BoolVar(&rf.plain, "plain-record", false, "")
 	pos, f, helped := parseArgs(c, set, args, recordsHelp)
 	if helped {
 		return nil, nil
@@ -83,17 +90,25 @@ func runRecords(ctx context.Context, c *cmd, args []string) (map[string]any, *fa
 	if !ok {
 		return usage(fmt.Sprintf("lps records has no action %q.", action))
 	}
-	if len(rest) != spec.args {
+	switch {
+	case spec.args == oneOrMore && len(rest) == 0:
+		return usage(fmt.Sprintf("lps records %s takes one argument or more.", action))
+	case spec.args != oneOrMore && len(rest) != spec.args:
 		return usage(fmt.Sprintf("lps records %s takes %d argument(s).", action, spec.args))
 	}
 	var wrong string
+	forGiven := false
 	set.Visit(func(fl *flag.Flag) {
+		forGiven = forGiven || fl.Name == "for"
 		if fl.Name != "json" && fl.Name != "timeout" && !slices.Contains(spec.flags, fl.Name) {
 			wrong = fl.Name
 		}
 	})
 	if wrong != "" {
 		return usage(fmt.Sprintf("lps records %s does not take --%s.", action, wrong))
+	}
+	if forGiven && (strings.TrimSpace(rf.label) == "" || !utf8.ValidString(rf.label)) {
+		return usage("--for needs a label, in UTF-8 text.")
 	}
 	if slices.Contains(spec.flags, "o") && rf.output == "" {
 		return usage(fmt.Sprintf("lps records %s needs -o <new file>.", action))
@@ -135,6 +150,8 @@ func runRecords(ctx context.Context, c *cmd, args []string) (map[string]any, *fa
 		return c.recordsExport(rf, store)
 	case "rotate":
 		return c.recordsRotate(ctx, rf, store)
+	case "import":
+		return c.recordsImport(ctx, rf, store, rest)
 	}
 	return c.recordsDelete(ctx, rf, store, rest[0])
 }

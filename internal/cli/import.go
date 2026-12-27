@@ -1,0 +1,539 @@
+package cli
+
+// lps records import reads record files into the records folder, so that copies made in the Sign
+// console or on another computer can be traced. A file holds one trace record, as the console
+// saves it and lps records open writes it, or is a file of lps records export. Nothing is sent,
+// and the files stay as they are.
+
+import (
+	"cmp"
+	"context"
+	"encoding/base64"
+	hexenc "encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"maps"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/lensproof/lps-cli/internal/api"
+	"github.com/lensproof/lps-cli/internal/records"
+)
+
+// consoleName mirrors personInRecordName in lens-proof-sign, src/lib/console/copy-people.ts: the
+// person in the name of a record saved on the Sign page. The end allows for the number a browser
+// or a file system gives a second download.
+var consoleName = regexp.MustCompile(`(?i)^\d{4}-\d{2}-\d{2}_(?:.+?--)?(.+)-trace(?:[ (][^-]*)?\.json$`)
+
+// personInName is who a file's name says its copy is for, or "".
+func personInName(path string) string {
+	m := consoleName.FindStringSubmatch(filepath.Base(path))
+	if m == nil || strings.TrimSpace(m[1]) == "" || !utf8.ValidString(m[1]) {
+		return ""
+	}
+	return m[1]
+}
+
+// importedCopy is a copy that the run kept, or found kept already.
+type importedCopy struct {
+	PhotoID string `json:"photoId"`
+	CopyID  string `json:"copyId"`
+	Label   string `json:"label"`
+	File    string `json:"file"`
+	// unread is set for a copy that has a label here which this run could not open.
+	unread bool
+}
+
+type importSkip struct {
+	File    string `json:"file"`
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+type importer struct {
+	c     *cmd
+	store records.Store
+	key   *records.Key // nil with --plain-record
+	label string       // --for
+
+	kept, here, labels int
+	copies             []importedCopy
+	skipped            []importSkip
+	first              *failure // why the first thing was skipped
+	traced             bool     // a trace record was imported, whose file holds its secrets unsealed
+}
+
+func (im *importer) skip(path string, f *failure) {
+	if im.first == nil {
+		im.first = f
+	}
+	im.skipped = append(im.skipped, importSkip{api.Printable(path), f.Code, api.Printable(f.Message)})
+}
+
+// note says something about one file, with its name and the labels made safe to show.
+func (im *importer) note(format string, args ...any) {
+	im.c.note(api.Printable(fmt.Sprintf(format, args...)))
+}
+
+// about is f, naming the part of an export that it is about.
+func about(f *failure, what string) *failure {
+	named := *f
+	named.Message = what + ": " + f.Message
+	return &named
+}
+
+func notKept(err error) *failure {
+	return fail(exitRefused, "record_write_failed", fmt.Sprintf("The record could not be kept: %v.", err))
+}
+
+func keptDoesNotOpen() *failure {
+	return fail(exitRefused, "record_does_not_open", "The record kept for this copy does not open with your records key.")
+}
+
+var errNotAsWritten = errors.New("it is not as lps writes it")
+
+func importStopped(ctx context.Context) *failure {
+	const again = "Run the same command again. It goes on from there."
+	switch {
+	case ctx.Err() == nil:
+		return nil
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		return fail(exitTryLater, "deadline_exceeded", "The --timeout ran out before every file was imported. What was kept stays.").hint(again)
+	}
+	return fail(exitTryLater, "interrupted", "Stopped before every file was imported. What was kept stays.").hint(again)
+}
+
+func (c *cmd) recordsImport(ctx context.Context, rf recordsFlags, store records.Store, files []string) (map[string]any, *failure) {
+	im := &importer{c: c, store: store, label: rf.label, copies: []importedCopy{}, skipped: []importSkip{}}
+	if !rf.plain {
+		var f *failure
+		if im.key, f = c.recordsKey(rf); f != nil {
+			return nil, f
+		}
+		if im.key == nil {
+			return nil, fail(exitUsage, "no_records_key", "There is no records key, so nothing could be kept sealed. Nothing was imported.").
+				hint("Pass --key-file <file> or set " + recordsKeyEnv + ". A trace record can also be kept unsealed, with --plain-record.")
+		}
+	}
+	if err := store.Prepare(); err != nil {
+		return nil, storeFailure(err)
+	}
+	unlock, f := c.shareStore(ctx, store, "Nothing was imported.")
+	if f != nil {
+		return nil, f
+	}
+	defer unlock()
+
+	var stopped *failure
+	for _, path := range files {
+		if stopped = im.file(ctx, path); stopped != nil {
+			break
+		}
+	}
+	return im.answer(stopped)
+}
+
+// answer words what the run did. stopped is why it did not get to the end, if it did not.
+func (im *importer) answer(stopped *failure) (map[string]any, *failure) {
+	c := im.c
+	labels := map[string]string{} // by copy id
+	for _, row := range im.copies {
+		if row.Label != "" {
+			labels[row.CopyID] = row.Label
+		}
+	}
+	if !c.asJSON {
+		c.note(fmt.Sprintf("Imported %s and %d label(s). Already here: %d.", countCopies(im.kept), im.labels, im.here))
+		for _, s := range im.skipped {
+			c.note(fmt.Sprintf("Skipped %s: %s: %s", s.File, s.Code, s.Message))
+		}
+	}
+	if im.traced {
+		c.note("The trace record files that were imported still hold the secret records unsealed. Keep them somewhere safe, or delete them.")
+	}
+	told := map[string]bool{}
+	for i := range im.copies {
+		row := &im.copies[i]
+		// A later file may have given an earlier one's copy its label.
+		row.Label = labels[row.CopyID]
+		// A run that stopped may not have got to a copy's label.
+		if row.Label == "" && !row.unread && stopped == nil && !told[row.CopyID] {
+			told[row.CopyID] = true
+			im.note("No label: copy %s from %s. To add one, import its trace record with --for <label>.", row.CopyID, row.File)
+		}
+		row.Label, row.File = api.Printable(row.Label), api.Printable(row.File)
+	}
+	result := map[string]any{"action": "import", "copiesKept": im.kept, "alreadyHere": im.here, "labelsKept": im.labels,
+		"copies": im.copies, "skipped": im.skipped}
+
+	ended := stopped
+	if ended == nil && len(im.skipped) > 0 {
+		f := *im.first
+		f.exit = exitRefused
+		f.Message = "Not everything was imported. " + im.skipped[0].File + ": " + im.skipped[0].Message
+		if more := len(im.skipped) - 1; more > 0 {
+			f.Message += fmt.Sprintf(" And %d more.", more)
+		}
+		f.Hint = cmp.Or(f.Hint, "Fix what was skipped, then run the same command again.")
+		ended = &f
+	}
+	if ended != nil {
+		maps.Copy(c.extra, result)
+		return nil, ended
+	}
+	return result, nil
+}
+
+// file imports one file. It returns a failure only when the whole run has to stop.
+func (im *importer) file(ctx context.Context, path string) *failure {
+	if f := importStopped(ctx); f != nil {
+		return f
+	}
+	if strings.EqualFold(filepath.Ext(path), ".pem") {
+		im.skip(path, unreadable(errors.New("a .pem file can hold a private key, so it is not read")))
+		return nil
+	}
+	record, export, err := records.OpenImport(path)
+	switch {
+	case err != nil:
+		im.skip(path, unreadable(err))
+		return nil
+	case export == nil:
+		return im.trace(path, record)
+	}
+	defer export.Close()
+	return im.export(ctx, path, export)
+}
+
+// traceRecord reads a file that holds one trace record, as POST /v1/copies answers it.
+func traceRecord(data []byte) (records.Trace, error) {
+	var t struct {
+		records.Trace
+		OrgID string `json:"orgId"`
+	}
+	switch {
+	case json.Unmarshal(data, &t) != nil:
+		return t.Trace, errors.New("it is not a trace record or an export")
+	case t.OrgID != "":
+		return t.Trace, errors.New("it is a sealed record. lps records open makes a trace record of it, which can be imported")
+	}
+	if err := t.Check(); err != nil {
+		return t.Trace, err
+	}
+	picture, _ := base64.StdEncoding.DecodeString(t.Picture) // Check has decoded it
+	switch {
+	case !records.IsID(t.PhotoID):
+		return t.Trace, errors.New("the trace record's photoId is missing or not as the API writes it")
+	case !isPicture(picture):
+		return t.Trace, errors.New("the trace record's picture is not a JPEG or PNG")
+	}
+	return t.Trace, nil
+}
+
+func (im *importer) trace(path string, data []byte) *failure {
+	t, err := traceRecord(data)
+	if err != nil {
+		im.skip(path, unreadable(err))
+		return nil
+	}
+	photoKey, _ := base64.StdEncoding.DecodeString(t.Key) // Check has decoded both
+	name, _ := hexenc.DecodeString(t.Name)
+	copyID := records.CopyID(photoKey, name)
+	entries, err := im.store.List()
+	if err != nil {
+		return storeFailure(err)
+	}
+	ref := photoRef{ids: []string{records.PhotoID(photoKey, localOrg)}}
+	var mine []records.Entry
+	for _, e := range entries {
+		if e.CopyID == copyID {
+			mine = append(mine, e)
+		}
+		// A sealed record's id says whether it is of this photo key, also when it does not open.
+		if e.Sealed && records.PhotoID(photoKey, cmp.Or(e.Record.OrgID, e.Photo.OrgID)) == e.PhotoID {
+			ref.ids = append(ref.ids, e.PhotoID)
+		}
+	}
+	slices.Sort(ref.ids)
+	ref.ids = slices.Compact(ref.ids)
+	if im.key != nil {
+		if f := checkKept(im.store, im.key, ref.ids); f != nil {
+			im.skip(path, f)
+			return nil
+		}
+	}
+	label := cmp.Or(im.label, personInName(path))
+	if len(mine) > 0 {
+		im.alreadyHere(path, t, mine, label)
+		return nil
+	}
+
+	photoID, _, err := keepTrace(im.store, im.key, ref, copyAnswer{trace: t, copyID: copyID})
+	if err != nil {
+		im.skip(path, notKept(err))
+		return nil
+	}
+	row := importedCopy{PhotoID: photoID, CopyID: copyID, File: path}
+	if label != "" {
+		if err := keepLabel(im.store, im.key, photoID, copyID, label, nil); err != nil {
+			im.skip(path, notKept(err))
+		} else {
+			im.labels++
+			row.Label = label
+		}
+	}
+	im.traced = true
+	im.kept++
+	im.copies = append(im.copies, row)
+	return nil
+}
+
+// alreadyHere takes a copy that is kept already: its record is not written again, and it gets
+// the label when it has none.
+func (im *importer) alreadyHere(path string, t records.Trace, mine []records.Entry, label string) {
+	labelled, kept := false, ""
+	for _, e := range mine {
+		if e.Sealed && im.key != nil {
+			if err := readBack(im.store, im.key, e.Record, t); err != nil {
+				im.skip(path, keptDoesNotOpen())
+				return
+			}
+		}
+		text := e.PlainLabel
+		if e.Label != nil && im.key != nil {
+			opened, err := im.key.OpenLabel(*e.Label)
+			if err != nil {
+				im.skip(path, openFailure(err))
+				return
+			}
+			text = opened
+		}
+		labelled = labelled || e.Label != nil || e.PlainLabel != ""
+		kept = cmp.Or(kept, text)
+	}
+	// The label goes beside a record of the form that this run keeps, when there is one.
+	at := mine[0]
+	if i := slices.IndexFunc(mine, func(e records.Entry) bool { return e.Sealed == (im.key != nil) }); i >= 0 {
+		at = mine[i]
+	}
+	switch {
+	case label == "" || label == kept:
+	case !labelled:
+		var sealTo *records.Key
+		if at.Sealed {
+			if sealTo = im.key; sealTo == nil {
+				im.skip(path, fail(exitRefused, "no_records_key", "The copy is kept here sealed, so its label needs your records key. Leave out --plain-record."))
+				return
+			}
+		}
+		if err := keepLabel(im.store, sealTo, at.PhotoID, at.CopyID, label, nil); err != nil {
+			im.skip(path, notKept(err))
+			return
+		}
+		im.labels++
+		kept = label
+	case kept != "":
+		im.note("%s: copy %s is kept for %s, and stays so. The label %s was not used.", path, at.CopyID, kept, label)
+	}
+	im.traced = true
+	im.here++
+	im.copies = append(im.copies, importedCopy{PhotoID: at.PhotoID, CopyID: at.CopyID, Label: kept, File: path, unread: labelled && kept == ""})
+}
+
+// export reads a file of lps records export. Its photos are kept as they are read, then its
+// copies, and then their labels, so that no label is kept without its record.
+func (im *importer) export(ctx context.Context, path string, r io.Reader) *failure {
+	if im.key == nil || im.label != "" {
+		im.skip(path, fail(exitRefused, "usage", "--for and --plain-record are for a trace record, and this is an export. Import it without them."))
+		return nil
+	}
+	var copies []records.Record
+	var labels []records.Label
+	failed := map[string]*failure{} // why a photo, by its id, or a copy, by both ids, was not kept
+	err := records.ReadExport(r, func(rec records.Record) error {
+		isPhoto := rec.Photo != "" || rec.Index != ""
+		if isPhoto {
+			if f := im.keepPhoto(rec); f != nil {
+				failed[rec.PhotoID] = f
+				im.skip(path, about(f, "photo "+rec.PhotoID))
+			}
+		}
+		if !isPhoto || rec.Copy != "" || rec.CopyID != "" {
+			copies = append(copies, rec)
+		}
+		return ctx.Err()
+	}, func(l records.Label) error {
+		labels = append(labels, l)
+		return ctx.Err()
+	})
+	if f := importStopped(ctx); f != nil {
+		return f
+	}
+	if err != nil {
+		im.skip(path, unreadable(err))
+	}
+
+	first := len(im.copies)
+	photoKeys := map[string][]byte{}
+	for _, rec := range copies {
+		if f := importStopped(ctx); f != nil {
+			return f
+		}
+		kept, f := im.keepCopy(rec, photoKeys, failed)
+		if f != nil {
+			failed[rec.PhotoID+"/"+rec.CopyID] = f
+			im.skip(path, about(f, "copy "+rec.CopyID+" of photo "+rec.PhotoID))
+			continue
+		}
+		if kept {
+			im.kept++
+		} else {
+			im.here++
+		}
+		im.copies = append(im.copies, importedCopy{PhotoID: rec.PhotoID, CopyID: rec.CopyID, File: path})
+	}
+	here, err := im.labelsHere()
+	if err != nil {
+		return storeFailure(err)
+	}
+	for _, l := range labels {
+		if f := importStopped(ctx); f != nil {
+			return f
+		}
+		if failed[l.PhotoID+"/"+l.CopyID] != nil {
+			continue // its copy is named already
+		}
+		if f := im.keepExportLabel(path, l, here[l.CopyID]); f != nil {
+			im.skip(path, about(f, "the label of copy "+l.CopyID+" of photo "+l.PhotoID))
+		}
+	}
+	for i := first; i < len(im.copies); i++ {
+		row := &im.copies[i]
+		if l, err := im.store.LabelOf(row.PhotoID, row.CopyID); !errors.Is(err, fs.ErrNotExist) {
+			if err == nil {
+				row.Label, err = im.key.OpenLabel(l)
+			}
+			row.unread = err != nil
+		}
+		row.Label = cmp.Or(row.Label, here[row.CopyID])
+	}
+	return nil
+}
+
+// labelsHere is who each copy that is kept here is for, by copy id, as far as its labels open. A
+// copy can be kept in two forms and under two photo ids.
+func (im *importer) labelsHere() (map[string]string, error) {
+	entries, err := im.store.List()
+	labels := map[string]string{}
+	for _, e := range entries {
+		label, _ := labelOf(e, im.key)
+		labels[e.CopyID] = cmp.Or(labels[e.CopyID], label)
+	}
+	return labels, err
+}
+
+// keepPhoto keeps a photo's part of an export as it is. One that is here stays.
+func (im *importer) keepPhoto(rec records.Record) *failure {
+	if !records.IsID(rec.PhotoID) {
+		return unreadable(errNotAsWritten)
+	}
+	rec.CopyID, rec.Copy = "", ""
+	if err := im.key.CheckPhoto(rec); err != nil {
+		return openFailure(err)
+	}
+	switch _, err := im.store.SealedOf(rec.PhotoID, ""); {
+	case errors.Is(err, fs.ErrNotExist):
+		if err := im.store.Add(rec); err != nil {
+			return notKept(err)
+		}
+	case err != nil:
+		return unreadable(err)
+	}
+	return nil
+}
+
+// keepCopy keeps one copy of an export, once it opens with the key of the photo's part that is
+// here. kept is false for a copy that is here already.
+func (im *importer) keepCopy(rec records.Record, photoKeys map[string][]byte, failed map[string]*failure) (kept bool, f *failure) {
+	if rec.Version != records.Version || rec.OrgID == "" || !records.IsID(rec.PhotoID) || !records.IsID(rec.CopyID) {
+		return false, unreadable(errNotAsWritten)
+	}
+	photoKey, opened := photoKeys[rec.PhotoID]
+	if !opened {
+		photo, err := im.store.SealedOf(rec.PhotoID, "")
+		switch {
+		case errors.Is(err, fs.ErrNotExist) && failed[rec.PhotoID] != nil:
+			return false, failed[rec.PhotoID]
+		case errors.Is(err, fs.ErrNotExist):
+			return false, unreadable(errors.New("the photo's record is neither in the file nor on this computer"))
+		case err != nil:
+			return false, unreadable(err)
+		}
+		if photoKey, _, err = im.key.OpenPhoto(photo); err != nil {
+			return false, openFailure(err)
+		}
+		photoKeys[rec.PhotoID] = photoKey
+	}
+	if _, err := records.OpenCopy(photoKey, rec); err != nil {
+		return false, openFailure(err)
+	}
+	switch there, err := im.store.SealedOf(rec.PhotoID, rec.CopyID); {
+	case errors.Is(err, fs.ErrNotExist):
+		if err := im.store.Add(records.Record{Version: rec.Version, OrgID: rec.OrgID, PhotoID: rec.PhotoID, CopyID: rec.CopyID, Copy: rec.Copy}); err != nil {
+			return false, notKept(err)
+		}
+		return true, nil
+	case err != nil:
+		return false, unreadable(err)
+	default:
+		if _, err := records.OpenCopy(photoKey, there); err != nil {
+			return false, keptDoesNotOpen()
+		}
+		return false, nil
+	}
+}
+
+// keepExportLabel keeps one label of an export as it is, beside its copy. One that is here stays.
+// other is who the copy was for here before this file's labels, in any form, or "".
+func (im *importer) keepExportLabel(path string, l records.Label, other string) *failure {
+	if !records.IsID(l.PhotoID) || !records.IsID(l.CopyID) {
+		return unreadable(errNotAsWritten)
+	}
+	switch _, err := im.store.SealedOf(l.PhotoID, l.CopyID); {
+	case errors.Is(err, fs.ErrNotExist):
+		return unreadable(errors.New("the copy it is for is neither in the file nor on this computer"))
+	case err != nil:
+		return unreadable(err)
+	}
+	if err := im.key.CheckLabel(l); err != nil {
+		return openFailure(err)
+	}
+	kept := other
+	there, err := im.store.LabelOf(l.PhotoID, l.CopyID)
+	beside := err == nil
+	switch {
+	case beside:
+		if kept, err = im.key.OpenLabel(there); err != nil {
+			return openFailure(err)
+		}
+	case !errors.Is(err, fs.ErrNotExist):
+		return unreadable(err)
+	}
+	text, _ := im.key.OpenLabel(l) // CheckLabel has opened it
+	switch {
+	case kept != "" && kept != text:
+		im.note("%s: copy %s is kept for %s, and stays so. The label %s was not used.", path, l.CopyID, kept, text)
+	case !beside:
+		if err := im.store.AddLabel(l); err != nil {
+			return notKept(err)
+		}
+		im.labels++
+	}
+	return nil
+}
