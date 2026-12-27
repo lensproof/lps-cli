@@ -62,6 +62,8 @@ Import records only from someone you trust. `lps records import` checks that a r
 formed and, when it is sealed, that it opens with your records key. It cannot know who made it.
 
 - The sender decides who a copy is said to be for.
+- The photo name, the time and the path beside a label come from the sender too. `lps trace` shows
+  them, and looks whether there is a file at that path. It does not open it.
 - Someone who has your public records key can seal a label for a copy that has none.
 - Imported records are compared in every later `lps trace`, and can push your own out of the five
   that are compared.

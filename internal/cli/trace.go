@@ -259,6 +259,26 @@ func openPrint(store records.Store, key *records.Key, e records.Entry) (photoKey
 	return photoKey, fp, nil
 }
 
+// statCopy is os.Stat. A test puts a stand-in in its place.
+var statCopy = os.Stat
+
+// isThere says whether there is a file at path. The path can come from someone else's record,
+// and a stat on a network mount that does not answer can hang, so no answer in 2 seconds counts
+// as no file.
+func isThere(path string) bool {
+	answered, stat := make(chan error, 1), statCopy
+	go func() {
+		_, err := stat(path)
+		answered <- err
+	}()
+	select {
+	case err := <-answered:
+		return err == nil
+	case <-time.After(2 * time.Second):
+		return false
+	}
+}
+
 // isPicture says whether data is a picture the tracing routes take.
 func isPicture(data []byte) bool {
 	format, _ := formats.Sniff(data)
@@ -825,11 +845,11 @@ func (c *cmd) traceResult(input string, picture []byte, key *records.Key, kept *
 		}
 		if details != nil {
 			// Only whether a file is there: the signed copy is never opened.
-			_, err := os.Stat(details.CopyPath)
+			found := isThere(details.CopyPath)
 			result["photoName"], result["madeAt"] = details.PhotoName, details.Made.UTC().Format(time.RFC3339)
-			result["copyPath"], result["copyPathFound"] = details.CopyPath, err == nil
+			result["copyPath"], result["copyPathFound"] = details.CopyPath, found
 			gone := ""
-			if err != nil {
+			if !found {
 				gone = " (not there now)"
 			}
 			fmt.Fprintf(both, "Photo: %s\nMade: %s\n", api.Printable(details.PhotoName), details.Made.Local().Format(time.DateOnly))

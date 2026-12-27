@@ -7,6 +7,7 @@ package cli
 //   - lps trace names a copy and does not say which photo it was, when it was made or where it
 //     went, although this computer kept that. Or it says when or where when it named no copy.
 //   - It says a copy is where it no longer is.
+//   - A path on a mount that does not answer keeps lps trace from ever answering.
 //   - The photo's file name, its folder or the copy's path leaves the computer.
 //   - A file name writes to the terminal.
 //   - Details that cannot be read hide who the copy is for, or stop the trace.
@@ -17,6 +18,7 @@ package cli
 import (
 	"encoding/base64"
 	"encoding/json"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -398,5 +400,26 @@ func TestTraceDropsTerminalControlsInAFileName(t *testing.T) {
 		if want := "Photo: har]52;c;ZXZpbA==[2JXbour.jpg\n"; !strings.Contains(h.stdout.String(), want) {
 			t.Errorf("%v: stdout = %q, want %q in it", form, h.stdout.String(), want)
 		}
+	}
+}
+
+func TestTraceDoesNotWaitForAPathThatDoesNotAnswer(t *testing.T) {
+	h := newTraceHarness(t)
+	a := newShot(1, toward(0.9))
+	trace, copied := h.lpsCopy(a, h.file("harbour.jpg", jpeg), "--for", label)
+	h.tr.shows, h.tr.matched = a.picture, trace.Name
+
+	release, real := make(chan struct{}), statCopy
+	t.Cleanup(func() { close(release); statCopy = real })
+	// It answers long after lps has to, and says that the file is there.
+	statCopy = func(string) (fs.FileInfo, error) {
+		select {
+		case <-release:
+		case <-time.After(10 * time.Second):
+		}
+		return nil, nil
+	}
+	if m := h.expect(exitOK, "", h.suspect); m["copyPathFound"] != false || m["copyPath"] != copied["output"] {
+		t.Errorf("%v %v", m["copyPath"], m["copyPathFound"])
 	}
 }
