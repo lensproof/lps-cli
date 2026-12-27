@@ -56,6 +56,8 @@ type Lease struct {
 	Reused bool
 	// Exposed says an earlier send of this key may have been billed.
 	Exposed bool
+	// ExposedAt is the first of those sends, zero when there is none.
+	ExposedAt time.Time
 }
 
 // NeedsNewKeyError says that sending this file again could be billed, so the caller has to
@@ -259,7 +261,7 @@ func (j *Journal) acquire(id string, newKey bool, mark func(*entry)) (Lease, err
 	if err := write(path, e, true); err != nil {
 		return Lease{}, err
 	}
-	return Lease{Key: e.Key, Reused: true, Exposed: !e.ExposedAt.IsZero()}, nil
+	return Lease{Key: e.Key, Reused: true, Exposed: !e.ExposedAt.IsZero(), ExposedAt: e.ExposedAt}, nil
 }
 
 // mint writes a new entry. Without replace it creates the entry only if none exists, so two

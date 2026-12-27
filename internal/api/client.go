@@ -40,7 +40,8 @@ type Client struct {
 	// AttemptTimeout bounds one request and its answer. Zero leaves it to the context's
 	// deadline, or 120s when the context has none.
 	AttemptTimeout time.Duration
-	// MayRetry, when set, is asked before each retry and can stop it.
+	// MayRetry, when set, is asked before each wait and again after it, and either answer can
+	// stop the retry. The computer may sleep through the wait.
 	MayRetry func(ctx context.Context, e *Error) bool
 	// Progress, when set, hears each attempt's phases: "upload" with bytes sent, "wait"
 	// once the request is sent, and "download" with bytes received of a successful answer.
@@ -126,6 +127,9 @@ func (c *Client) Do(ctx context.Context, req Request) (*Response, error) {
 			c.Notify(fmt.Sprintf("%s; retrying in %s (attempt %d of %d)", describe(apiErr), wait, attempt+1, maxAttempts))
 		}
 		if err := c.sleep(ctx, wait); err != nil {
+			return nil, apiErr
+		}
+		if c.MayRetry != nil && !c.MayRetry(ctx, apiErr) {
 			return nil, apiErr
 		}
 	}

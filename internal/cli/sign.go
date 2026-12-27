@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/lensproof/lps-cli/internal/api"
 	"github.com/lensproof/lps-cli/internal/formats"
@@ -109,6 +110,7 @@ func runSign(ctx context.Context, c *cmd, args []string) (map[string]any, *failu
 	// journal key that may have been billed.
 	reused, exposed := false, idemKey != ""
 	callerKey := idemKey != ""
+	var exposedAt time.Time
 	if idemKey == "" {
 		var err error
 		if j, err = c.journal(ctx); err != nil {
@@ -124,7 +126,7 @@ func runSign(ctx context.Context, c *cmd, args []string) (map[string]any, *failu
 		case err != nil:
 			return nil, fail(exitInternal, "journal_error", fmt.Sprintf("%v. Nothing was sent.", err))
 		}
-		idemKey, reused, exposed = lease.Key, lease.Reused, lease.Exposed
+		idemKey, reused, exposed, exposedAt = lease.Key, lease.Reused, lease.Exposed, lease.ExposedAt
 	}
 	c.extra["idempotencyKey"] = idemKey
 	c.extra["input"] = input
@@ -140,7 +142,7 @@ func runSign(ctx context.Context, c *cmd, args []string) (map[string]any, *failu
 		header["X-Lens-AI-Oversight"] = aiOversight
 	}
 	stateless := " If the next run cannot see this run's state folder (" + stateEnv + "), add --idempotency-key " + idemKey + "; that keeps the rerun free for an approved organization only."
-	res, f := c.sendBilled(ctx, *client, j, id, api.Request{Method: "POST", Path: "/v1/sign", Body: data, Header: header}, exposed, callerKey, stateless)
+	res, f := c.sendBilled(ctx, *client, j, id, api.Request{Method: "POST", Path: "/v1/sign", Body: data, Header: header}, exposed, exposedAt, callerKey, stateless)
 	// With --new-key, the same command again is a new signature, so the rerun has to drop it.
 	again := rerunHint
 	if newKey {
@@ -339,9 +341,10 @@ func warningText(word string) string {
 }
 
 // sendBilled sends one request that may be billed, under the Idempotency-Key in its header, which
-// the journal holds as id. exposed says an earlier send of that key may have been billed, and
-// stateless is added to the hint of a failure that a rerun can still get back for free.
-func (c *cmd) sendBilled(ctx context.Context, client api.Client, j *journal.Journal, id string, req api.Request, exposed, callerKey bool, stateless string) (*api.Response, *failure) {
+// the journal holds as id. exposed says an earlier send of that key may have been billed, since
+// is when the first one was, if the journal knows, and stateless is added to the hint of a failure
+// that a rerun can still get back for free.
+func (c *cmd) sendBilled(ctx context.Context, client api.Client, j *journal.Journal, id string, req api.Request, exposed bool, since time.Time, callerKey bool, stateless string) (*api.Response, *failure) {
 	idemKey := req.Header["Idempotency-Key"]
 	workspace := ""
 	cache := j
@@ -385,10 +388,20 @@ func (c *cmd) sendBilled(ctx context.Context, client api.Client, j *journal.Jour
 			return nil, f
 		}
 	}
+	// The API keeps a key for a day, and then bills it as new. Without an earlier send to count
+	// from, count from this run's first. Round(0) makes the age wall time, because the monotonic
+	// clock stops while the computer sleeps.
+	if since.IsZero() {
+		since = c.env.Now().Round(0)
+	}
+	tooOld := func() bool { return exposed && c.env.Now().Sub(since) >= journal.ReuseWindow }
 	// exposed also remembers that some attempt in this run may have been billed. Only the
 	// last attempt's error comes back, and a refusal there must not erase an earlier attempt.
 	client.MayRetry = func(ctx context.Context, e *api.Error) bool {
 		exposed = exposed || maybeAdmitted(e)
+		if tooOld() {
+			return false
+		}
 		if !maybeAdmitted(e) {
 			return true // a refusal before admission billed nothing
 		}
@@ -407,8 +420,9 @@ func (c *cmd) sendBilled(ctx context.Context, client api.Client, j *journal.Jour
 			return nil, fail(exitInternal, "internal_error", err.Error())
 		}
 		failure := apiFailure(apiErr, ctx)
+		exposed = exposed || maybeAdmitted(apiErr)
 		if j != nil {
-			j.Outcome(id, idemKey, exposed || maybeAdmitted(apiErr))
+			j.Outcome(id, idemKey, exposed)
 		}
 		switch {
 		case workspace == "trial":
@@ -416,6 +430,12 @@ func (c *cmd) sendBilled(ctx context.Context, client api.Client, j *journal.Jour
 			failure.Hint = "This is a starter workspace, which bills every request, so the CLI did not retry. Run lps usage to see whether a starter signature was spent; to sign again, add --new-key."
 			if j != nil {
 				j.MarkStarter(id, idemKey)
+			}
+		case failure.exit == exitTryLater && tooOld():
+			failure.exit, failure.RetryAfter = exitNeedsNewKey, nil
+			failure.Hint = "This Idempotency-Key was first sent more than 23 hours ago and may have been billed. The API keeps a key for 24 hours and then bills it as new, so lps did not send it again. Run lps usage to see what was billed. To send the file anyway, add --new-key. That is billed."
+			if callerKey {
+				failure.Hint = "This --idempotency-key was first sent more than 23 hours ago and may have been billed. The API keeps a key for 24 hours and then bills it as new, also when you run this command again. Run lps usage to see what was billed. To send the file anyway, pass --new-key in place of --idempotency-key. That is billed."
 			}
 		case failure.exit == exitTryLater:
 			failure.Hint += stateless

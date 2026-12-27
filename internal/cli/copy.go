@@ -206,7 +206,7 @@ func runCopy(ctx context.Context, c *cmd, args []string) (map[string]any, *failu
 	}
 	// Under GODEBUG, net/http logs headers and answers, which hold the photo key here.
 	log.SetOutput(io.Discard)
-	res, f := c.sendBilled(ctx, *client, j, id, api.Request{Method: "POST", Path: "/v1/copies", Body: data, Header: header}, lease.Exposed, false, "")
+	res, f := c.sendBilled(ctx, *client, j, id, api.Request{Method: "POST", Path: "/v1/copies", Body: data, Header: header}, lease.Exposed, lease.ExposedAt, false, "")
 	if f != nil {
 		f.Hint = strings.ReplaceAll(f.Hint, "--new-key", "--new-copy")
 		if cf.newCopy && f.exit == exitTryLater && j.MaybeSent(id) {
