@@ -66,7 +66,9 @@ photo.
 
 `lps copy` also keeps the photo's file name, the signed copy's path and the time, beside who the
 copy is for. `lps trace` shows them, and says when no file is at that path any more. A copy made
-by an earlier version of `lps` has none of these.
+by an earlier version of `lps` has none of these. They are sealed like the label. The copy's path is
+also in the small unsealed file that stops a second charge, which is removed 30 days after its last
+use.
 
 `lps trace` compares a picture with those records. It has three answers:
 
