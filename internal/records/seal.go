@@ -20,6 +20,8 @@ const (
 	Suite = "hpke-mlkem1024-sha384-aes256gcm"
 	// Version is the version of a trace record and of its sealed form.
 	Version = 1
+	// detailedVersion is the version of a label that holds Details.
+	detailedVersion = 2
 
 	label        = "lens-proof-record-v1"
 	encBytes     = 1568
@@ -30,6 +32,8 @@ const (
 	copyIDLabel  = "lens-proof-copy-id-v1"
 	copyKeyLabel = "lens-proof-copy-key-v1"
 	labelContext = "lens-proof-local-label-v1"
+	// detailsContext keeps a label's Details from opening as its label, and the other way round.
+	detailsContext = "lens-proof-local-details-v1"
 )
 
 var (
@@ -344,6 +348,56 @@ func (k *Key) OpenLabel(l Label) (string, error) {
 	}
 	text, err := k.hpkeOpen([]byte(labelContext), labelAAD(l.KeyID, l.PhotoID, l.CopyID), envelope)
 	return string(text), err
+}
+
+func detailsAAD(keyID, photoID, copyID string) []byte {
+	return []byte(strings.Join([]string{detailsContext, keyID, photoID, copyID}, "|"))
+}
+
+// SealDetails seals d into the label l, bound to the same key, photo and copy.
+func (k *Key) SealDetails(l Label, d Details) (Label, error) {
+	data, err := json.Marshal(d)
+	if err != nil {
+		return Label{}, err
+	}
+	return k.sealDetails(l, data)
+}
+
+func (k *Key) sealDetails(l Label, data []byte) (Label, error) {
+	envelope, err := k.hpkeSeal([]byte(detailsContext), detailsAAD(l.KeyID, l.PhotoID, l.CopyID), data)
+	l.Version, l.Details = detailedVersion, base64.StdEncoding.EncodeToString(envelope)
+	return l, err
+}
+
+// OpenDetails opens what SealDetails sealed, and gives nil for a label that holds none.
+func (k *Key) OpenDetails(l Label) (*Details, error) {
+	if (l.Version == detailedVersion) != (l.Details != "") {
+		return nil, errDamaged
+	}
+	if l.Details == "" {
+		return nil, nil
+	}
+	data, err := k.openDetails(l)
+	if err != nil {
+		return nil, err
+	}
+	var d Details
+	if err := json.Unmarshal(data, &d); err != nil {
+		return nil, fmt.Errorf("the opened details are not readable: %w", err)
+	}
+	return &d, nil
+}
+
+// openDetails gives the bytes as they were sealed.
+func (k *Key) openDetails(l Label) ([]byte, error) {
+	if err := k.check(Record{KeyID: l.KeyID, Suite: l.Suite}); err != nil {
+		return nil, err
+	}
+	envelope, err := base64.StdEncoding.DecodeString(l.Details)
+	if err != nil {
+		return nil, ErrDoesNotOpen
+	}
+	return k.hpkeOpen([]byte(detailsContext), detailsAAD(l.KeyID, l.PhotoID, l.CopyID), envelope)
 }
 
 // OpenTrace gives back the trace record of one copy from the photo's sealed part and the

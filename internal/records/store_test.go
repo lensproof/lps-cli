@@ -12,6 +12,8 @@ package records
 //   - Delete leaves an index entry behind, so the next copy of the photo looks for a record
 //     that is gone.
 //   - A label sealed to one key opens under another, or says nothing about why it did not.
+//   - What a label keeps beside who the copy is for is readable without the key, or opens
+//     beside another copy's label.
 
 import (
 	"crypto/sha256"
@@ -25,6 +27,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 const personLabel = "Ana Reyes, picture desk"
@@ -64,7 +67,7 @@ func filled(t *testing.T) (s Store, k *Key, sealed Record, plain Trace) {
 	plain = newTrace(t)
 	plain.PhotoID = strings.Repeat("ab", 16)
 	must(t, s.AddPlain(plain))
-	must(t, s.AddPlainLabel(plain.PhotoID, copyIDOf(t, plain), "plain "+personLabel))
+	must(t, s.AddPlainLabel(plain.PhotoID, copyIDOf(t, plain), "plain "+personLabel, nil))
 	must(t, s.SetIndex(digestOf("second photo"), plain.PhotoID))
 	return s, k, sealed, plain
 }
@@ -195,6 +198,52 @@ func TestLabelOpensOnlyForItsKeyAndCopy(t *testing.T) {
 	}
 	if _, err := k.SealLabel(a, b, ""); err == nil {
 		t.Error("sealed an empty label")
+	}
+}
+
+// details is what lps copy keeps of a copy, beside who it is for.
+var details = Details{PhotoName: "harbour.jpg", CopyPath: "/press/harbour-copy.jpg", Made: time.Date(2026, 12, 27, 8, 30, 0, 0, time.UTC)}
+
+func TestCopyDetailsOpenOnlyBesideTheirOwnLabel(t *testing.T) {
+	k, stranger := newKey(t), newKey(t)
+	photoID, copyID := strings.Repeat("a", 32), strings.Repeat("b", 32)
+	bare, err := k.SealLabel(photoID, copyID, personLabel)
+	must(t, err)
+	if got, err := k.OpenDetails(bare); bare.Version != 1 || got != nil || err != nil {
+		t.Fatal("a label without details is as it was before there were any:", bare.Version, got, err)
+	}
+	l, err := k.SealDetails(bare, details)
+	must(t, err)
+	if got, err := k.OpenDetails(l); l.Version != 2 || err != nil || *got != details {
+		t.Fatal(l.Version, got, err)
+	}
+	if got, err := k.OpenLabel(l); err != nil || got != personLabel {
+		t.Fatal(got, err)
+	}
+	data, err := json.Marshal(l)
+	must(t, err)
+	for _, secret := range []string{"harbour", "Press", "08:30"} {
+		if strings.Contains(string(data), secret) {
+			t.Errorf("%q is readable without the key", secret)
+		}
+	}
+
+	otherCopy, otherPhoto, swapped, versionOne, versionTwo := l, l, l, l, bare
+	otherCopy.CopyID, otherPhoto.PhotoID = strings.Repeat("9", 32), strings.Repeat("9", 32)
+	swapped.Details = l.Label
+	versionOne.Version, versionTwo.Version = 1, 2
+	for what, bad := range map[string]Label{"another copy": otherCopy, "another photo": otherPhoto, "the label's envelope": swapped,
+		"version 1 with details": versionOne, "version 2 without": versionTwo} {
+		if got, err := k.OpenDetails(bad); got != nil || err == nil {
+			t.Errorf("%s: %v %v", what, got, err)
+		}
+	}
+	swapped.Label = l.Details
+	if text, err := k.OpenLabel(swapped); !errors.Is(err, ErrDoesNotOpen) {
+		t.Error("the details open as the label:", text, err)
+	}
+	if _, err := stranger.OpenDetails(l); !errors.Is(err, ErrOtherKey) {
+		t.Error("another key:", err)
 	}
 }
 

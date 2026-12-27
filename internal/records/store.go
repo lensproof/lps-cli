@@ -21,7 +21,7 @@ import (
 //
 //	<photoId>/photo.json             the sealed fingerprint and picture
 //	<photoId>/<copyId>.json          a sealed copy name
-//	<photoId>/<copyId>.label         who the copy is for, sealed
+//	<photoId>/<copyId>.label         who the copy is for, and the copy's Details, sealed
 //	<photoId>/photo.plain.json       the same three, unsealed, for --plain-record
 //	<photoId>/<copyId>.plain.json
 //	<photoId>/<copyId>.plain.label
@@ -30,7 +30,16 @@ import (
 //	locks/store                          the lock on the whole folder
 type Store struct{ Dir string }
 
+// Details is what lps copy keeps of one copy beside who it is for. It stays on this computer.
+type Details struct {
+	PhotoName string    `json:"photoName"` // the photo's file name, without its folder
+	CopyPath  string    `json:"copyPath"`  // where the copy was to be written, absolute
+	Made      time.Time `json:"madeAt"`    // UTC
+}
+
 // Label is who a copy is for, sealed to the records key. It is never part of a Record.
+// Details is the copy's Details in an envelope of their own. Version is 2 exactly when they are
+// there, so that an lps that does not know them refuses to rotate the label rather than drop them.
 type Label struct {
 	Version int    `json:"version"`
 	PhotoID string `json:"photoId"`
@@ -38,6 +47,7 @@ type Label struct {
 	KeyID   string `json:"keyId"`
 	Suite   string `json:"suite"`
 	Label   string `json:"label"`
+	Details string `json:"details,omitempty"`
 }
 
 // PlainPhoto and PlainCopy are the two halves of a trace record kept unsealed.
@@ -58,10 +68,11 @@ type PlainCopy struct {
 }
 
 type plainLabel struct {
-	Version int    `json:"version"`
-	PhotoID string `json:"photoId"`
-	CopyID  string `json:"copyId"`
-	Label   string `json:"label"`
+	Version int      `json:"version"`
+	PhotoID string   `json:"photoId"`
+	CopyID  string   `json:"copyId"`
+	Label   string   `json:"label"`
+	Details *Details `json:"details,omitempty"`
 }
 
 // Entry is one copy in the store, or a photo with no copy (CopyID is then empty).
@@ -73,6 +84,7 @@ type Entry struct {
 	Photo, Record Record
 	Label         *Label
 	PlainLabel    string
+	PlainDetails  *Details
 	// PlainName is a plain copy's name, a secret.
 	PlainName string
 }
@@ -334,12 +346,17 @@ func (s Store) AddPlain(t Trace) error {
 	return s.keep(PlainCopy{Version, t.PhotoID, copyID, t.Name}, t.PhotoID, copyID+".plain.json")
 }
 
-// AddPlainLabel keeps a label unsealed, next to a plain record.
-func (s Store) AddPlainLabel(photoID, copyID, label string) error {
+// AddPlainLabel keeps a label, and the copy's details when there are any, unsealed, next to a
+// plain record.
+func (s Store) AddPlainLabel(photoID, copyID, label string, details *Details) error {
 	if err := ids(photoID, copyID); err != nil {
 		return err
 	}
-	return s.keep(plainLabel{Version, photoID, copyID, label}, photoID, copyID+".plain.label")
+	l := plainLabel{Version, photoID, copyID, label, details}
+	if details != nil {
+		l.Version = detailedVersion
+	}
+	return s.keep(l, photoID, copyID+".plain.label")
 }
 
 // SetIndex records that the file with this SHA-256 has records under this photoId. One photo key
@@ -542,7 +559,7 @@ func (s Store) Photo(photoID string) ([]Entry, error) {
 			if err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return nil, err
 			}
-			e.PlainLabel, e.PlainName = l.Label, c.Name
+			e.PlainLabel, e.PlainDetails, e.PlainName = l.Label, l.Details, c.Name
 		default:
 			if err := read(path, &e.Record, func() bool { return e.Record.PhotoID == photoID && e.Record.CopyID == name }); err != nil {
 				return nil, err

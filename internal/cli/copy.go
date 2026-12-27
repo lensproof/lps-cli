@@ -497,7 +497,7 @@ func keepRecord(store records.Store, key *records.Key, ref photoRef, digest, lab
 			return "", "", "", errors.Join(err, errors.New("the photo is kept under this id with another key"))
 		}
 		copyID = records.CopyID(photoKey, name)
-		err := errors.Join(store.SetIndex(digest, a.trace.PhotoID), store.AddPlainLabel(a.trace.PhotoID, copyID, label))
+		err := errors.Join(store.SetIndex(digest, a.trace.PhotoID), store.AddPlainLabel(a.trace.PhotoID, copyID, label, nil))
 		return a.trace.PhotoID, copyID, "plain", err
 	}
 	photoKey, err := base64.StdEncoding.DecodeString(a.trace.Key)

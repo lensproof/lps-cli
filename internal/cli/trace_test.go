@@ -227,7 +227,7 @@ func (h *traceHarness) plain(s shot, org, label string) (string, records.Trace) 
 	}
 	if label != "" {
 		name, _ := hexenc.DecodeString(trace.Name)
-		if err := h.store.AddPlainLabel(trace.PhotoID, records.CopyID(s.key, name), label); err != nil {
+		if err := h.store.AddPlainLabel(trace.PhotoID, records.CopyID(s.key, name), label, nil); err != nil {
 			h.t.Fatal(err)
 		}
 	}
