@@ -399,7 +399,7 @@ func (c *cmd) recordsSave(ctx context.Context, rf recordsFlags, store records.St
 					skipped = append(skipped, skippedRow{row.PhotoID, e.PhotoID, "photo_key_conflict"})
 				}
 				mixed = fail(exitRefused, "photo_key_conflict", fmt.Sprintf("Photo %s was not saved: photos %s here are kept with different pictures or fingerprints.", row.PhotoID, strings.Join(here, " and "))).
-					hint("lps copy did not make all of them here, and one may not be the picture of this photo. `lps records delete <photoId>` removes the wrong one here, and `lps records list` shows who each has copies for. Then run lps records save again. If both are your own, delete neither: both trace on this computer, and the photo is not saved.")
+					hint("lps cannot tell that lps copy made all of them here, and one may not be the picture of this photo. `lps records delete <photoId>` removes the wrong one here, and `lps records list` shows who each has copies for. Then run lps records save again. If both are your own, delete neither: both trace on this computer, and the photo is not saved.")
 				continue
 			}
 			sentOrg, f := c.sendUpload(ctx, client, u, &row)
