@@ -153,7 +153,7 @@ func runSign(ctx context.Context, c *cmd, args []string) (map[string]any, *failu
 
 	if got, ok := formats.Sniff(res.Body); !ok || got.ID != format.ID {
 		if j != nil {
-			j.Outcome(id, true)
+			j.Outcome(id, idemKey, true)
 		}
 		return nil, &failure{exit: exitTryLater, Code: "unexpected_response", RequestID: res.RequestID(),
 			Message: fmt.Sprintf("The API answered 200, but the body is not a %s file, so nothing was written.", format.Label),
@@ -162,14 +162,14 @@ func runSign(ctx context.Context, c *cmd, args []string) (map[string]any, *failu
 	_, starter := intHeader(res.Header, "X-Lens-Starter-Remaining")
 	if err := pending.commit(res.Body); err != nil {
 		if j != nil {
-			j.Outcome(id, true)
+			j.Outcome(id, idemKey, true)
 		}
 		return nil, fail(exitInternal, "output_write_failed", fmt.Sprintf("The file was signed, but writing %s failed: %v.", final, err)).
 			hint("Fix the problem, then " + strings.ToLower(again[:1]) + again[1:])
 	}
 	committed = true
 	if j != nil {
-		j.Delivered(id, final, starter)
+		j.Delivered(id, idemKey, final, starter)
 	}
 
 	result := map[string]any{
@@ -356,22 +356,22 @@ func (c *cmd) sendBilled(ctx context.Context, client api.Client, j *journal.Jour
 		case workspace == "" && usageErr != nil && usageErr.Status != 0 && usageErr.Status != 429 && usageErr.Status < 500:
 			// A refusal (a revoked key, a paused account) is the real answer: say that.
 			if j != nil {
-				j.Outcome(id, false)
+				j.Outcome(id, idemKey, false)
 			}
 			return nil, apiFailure(usageErr, ctx)
 		case workspace == "trial" && callerKey:
 			return nil, fail(exitNeedsNewKey, "idempotency_key_not_honored", "This is a starter workspace, which ignores the Idempotency-Key and bills every request, so --idempotency-key cannot keep a rerun free. Nothing was sent.").
 				hint("An earlier send with this key may already have spent a starter signature: run lps usage first. Running the command without --idempotency-key sends the file and spends one starter signature.")
 		case workspace == "trial":
-			j.MarkStarter(id)
-			j.Outcome(id, false)
+			j.MarkStarter(id, idemKey)
+			j.Outcome(id, idemKey, false)
 			f := fail(exitNeedsNewKey, "needs_new_key", "An earlier run sent this file to a starter workspace, which bills every request, so sending it again would spend another starter signature. Nothing was sent.").
 				hint("Run lps usage to see whether a starter signature was spent. If you mean to sign it again, add --new-key.")
 			f.PreviousKey = idemKey
 			return nil, f
 		case workspace == "":
 			if j != nil {
-				j.Outcome(id, false)
+				j.Outcome(id, idemKey, false)
 			}
 			f := &failure{exit: exitTryLater}
 			if usageErr != nil {
@@ -406,14 +406,14 @@ func (c *cmd) sendBilled(ctx context.Context, client api.Client, j *journal.Jour
 		}
 		failure := apiFailure(apiErr, ctx)
 		if j != nil {
-			j.Outcome(id, exposed || maybeAdmitted(apiErr))
+			j.Outcome(id, idemKey, exposed || maybeAdmitted(apiErr))
 		}
 		switch {
 		case workspace == "trial":
 			failure.exit = exitNeedsNewKey
 			failure.Hint = "This is a starter workspace, which bills every request, so the CLI did not retry. Run lps usage to see whether a starter signature was spent; to sign again, add --new-key."
 			if j != nil {
-				j.MarkStarter(id)
+				j.MarkStarter(id, idemKey)
 			}
 		case failure.exit == exitTryLater:
 			failure.Hint += stateless

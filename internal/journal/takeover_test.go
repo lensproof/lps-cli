@@ -52,7 +52,7 @@ func TestTakeOverKeepsEveryKey(t *testing.T) {
 	j, c, dir := open(t)
 	old, was := oldFolder(t, c)
 	lost, done := acquire(t, old, "lost"), acquire(t, old, "done")
-	if err := old.DeliveredCopy("done", "copy", "/out.jpg", false); err != nil {
+	if err := old.DeliveredCopy("done", done.Key, "copy", "/out.jpg", false); err != nil {
 		t.Fatal(err)
 	}
 	if err := errors.Join(old.MarkApproved("workspace"), os.WriteFile(filepath.Join(was, "bad.json"), []byte("{"), 0o600)); err != nil {
@@ -107,12 +107,12 @@ func TestTakeOverFinishesOneThatWasStopped(t *testing.T) {
 
 // An earlier lps that runs after the move starts the old folder again.
 func TestTakeOverKeepsTheEntryThatMayBeBilled(t *testing.T) {
-	refused := func(j *Journal) error { return j.Outcome("f", false) }
-	lost := func(j *Journal) error { return j.Outcome("f", true) }
-	delivered := func(j *Journal) error { return j.Delivered("f", "/out.jpg", true) }
+	refused := func(j *Journal, key string) error { return j.Outcome("f", key, false) }
+	lost := func(j *Journal, key string) error { return j.Outcome("f", key, true) }
+	delivered := func(j *Journal, key string) error { return j.Delivered("f", key, "/out.jpg", true) }
 	for _, tc := range []struct {
 		name         string
-		here, there  func(*Journal) error
+		here, there  func(j *Journal, key string) error
 		thereIsLater bool
 		wantThere    bool
 	}{
@@ -124,9 +124,9 @@ func TestTakeOverKeepsTheEntryThatMayBeBilled(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			j, c, _ := open(t)
 			old, was := oldFolder(t, c)
-			fill := func(j *Journal, end func(*Journal) error) string {
+			fill := func(j *Journal, end func(*Journal, string) error) string {
 				key := acquire(t, j, "f").Key
-				if err := end(j); err != nil {
+				if err := end(j, key); err != nil {
 					t.Fatal(err)
 				}
 				c.now = c.now.Add(time.Minute)

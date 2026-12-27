@@ -49,6 +49,7 @@ func TestTransitions(t *testing.T) {
 		do      string        // acquire, acquireNew, delivered, deliveredStarter, deliveredCopy, refusedBeforeAdmission, ambiguous
 		want    string        // for acquire: "mint", "reuse", "needsNewKey"
 		sameKey bool          // for reuse: same key as the previous acquire
+		old     bool          // the outcome is of the key that acquireNew replaced
 	}
 	cases := []struct {
 		name  string
@@ -68,15 +69,21 @@ func TestTransitions(t *testing.T) {
 		{"--new-key replaces a delivered entry", []step{{do: "acquire", want: "mint"}, {do: "delivered"}, {after: 30 * time.Hour, do: "acquireNew", want: "mint"}, {do: "acquire", want: "reuse", sameKey: true}}},
 		{"a delivered copy needs --new-copy at once", []step{{do: "acquire", want: "mint"}, {do: "deliveredCopy"}, {after: time.Minute, do: "acquire", want: "needsNewKey"}}},
 		{"--new-copy replaces a delivered copy", []step{{do: "acquire", want: "mint"}, {do: "deliveredCopy"}, {do: "acquireNew", want: "mint"}, {do: "acquire", want: "reuse", sameKey: true}}},
+		{"a refusal of a replaced key keeps the new key's send", []step{{do: "acquire", want: "mint"}, {do: "acquireNew", want: "mint"}, {do: "refusedBeforeAdmission", old: true}, {do: "ambiguous"}, {after: 23 * time.Hour, do: "acquire", want: "needsNewKey"}}},
+		{"a delivery of a replaced key does not deliver the new one", []step{{do: "acquire", want: "mint"}, {do: "acquireNew", want: "mint"}, {do: "deliveredCopy", old: true}, {do: "ambiguous"}, {after: time.Hour, do: "acquire", want: "reuse", sameKey: true}}},
 		{"a copy's lost answer reuses its key", []step{{do: "acquire", want: "mint"}, {do: "ambiguous"}, {after: time.Hour, do: "acquire", want: "reuse", sameKey: true}}},
 		{"entries older than the prune age are gone", []step{{do: "acquire", want: "mint"}, {do: "delivered"}, {after: PruneAfter + time.Hour, do: "reopen"}, {do: "acquire", want: "mint"}}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			j, c, dir := open(t)
-			last := ""
+			last, replaced := "", ""
 			for i, s := range tc.steps {
 				c.now = c.now.Add(s.after)
+				key := last
+				if s.old {
+					key = replaced
+				}
 				switch s.do {
 				case "acquire", "acquireNew":
 					lease, err := j.Acquire("file1", s.do == "acquireNew")
@@ -100,18 +107,18 @@ func TestTransitions(t *testing.T) {
 						t.Fatalf("step %d: minted the previous key again", i)
 					}
 					if got != "needsNewKey" {
-						last = lease.Key
+						replaced, last = last, lease.Key
 					}
 				case "delivered", "deliveredStarter":
-					if err := j.Delivered("file1", "/out.jpg", s.do == "deliveredStarter"); err != nil {
+					if err := j.Delivered("file1", key, "/out.jpg", s.do == "deliveredStarter"); err != nil {
 						t.Fatal(err)
 					}
 				case "deliveredCopy":
-					if err := j.DeliveredCopy("file1", "c1", "/copy.jpg", false); err != nil {
+					if err := j.DeliveredCopy("file1", key, "c1", "/copy.jpg", false); err != nil {
 						t.Fatal(err)
 					}
 				case "refusedBeforeAdmission", "ambiguous":
-					if err := j.Outcome("file1", s.do == "ambiguous"); err != nil {
+					if err := j.Outcome("file1", key, s.do == "ambiguous"); err != nil {
 						t.Fatal(err)
 					}
 				case "reopen":
@@ -127,8 +134,8 @@ func TestTransitions(t *testing.T) {
 
 func TestNeedsNewKeySaysWhatHappened(t *testing.T) {
 	j, c, _ := open(t)
-	j.Acquire("f", false)
-	j.Delivered("f", "/tmp/out.jpg", false)
+	lease, _ := j.Acquire("f", false)
+	j.Delivered("f", lease.Key, "/tmp/out.jpg", false)
 	c.now = c.now.Add(25 * time.Hour)
 	_, err := j.Acquire("f", false)
 	var nk *NeedsNewKeyError

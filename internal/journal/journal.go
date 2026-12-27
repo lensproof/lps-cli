@@ -266,10 +266,10 @@ func (j *Journal) MaybeSent(id string) bool {
 	return err == nil && e.maybeSent()
 }
 
-// Outcome records how the pending send ended. maybeAdmitted is false only when the API
+// Outcome records how the pending send of key ended. maybeAdmitted is false only when the API
 // answered with a refusal that comes before admission.
-func (j *Journal) Outcome(id string, maybeAdmitted bool) error {
-	return j.update(id, func(e *entry) {
+func (j *Journal) Outcome(id, key string, maybeAdmitted bool) error {
+	return j.update(id, key, func(e *entry) {
 		if maybeAdmitted {
 			e.settle()
 		}
@@ -279,8 +279,8 @@ func (j *Journal) Outcome(id string, maybeAdmitted bool) error {
 
 // Delivered records that the signed file was written to output. starter says the API
 // answered for a starter workspace, which bills every request.
-func (j *Journal) Delivered(id, output string, starter bool) error {
-	return j.update(id, func(e *entry) {
+func (j *Journal) Delivered(id, key, output string, starter bool) error {
+	return j.update(id, key, func(e *entry) {
 		e.settle()
 		e.DeliveredAt, e.Output, e.Starter = j.now().UTC(), output, starter
 	})
@@ -340,22 +340,24 @@ func (j *Journal) MarkApproved(id string) error {
 }
 
 // DeliveredCopy records that the marked copy copyID was written to output.
-func (j *Journal) DeliveredCopy(id, copyID, output string, starter bool) error {
-	return j.update(id, func(e *entry) {
+func (j *Journal) DeliveredCopy(id, key, copyID, output string, starter bool) error {
+	return j.update(id, key, func(e *entry) {
 		e.settle()
 		e.CopyID = copyID
 		e.DeliveredAt, e.Output, e.Starter, e.Once = j.now().UTC(), output, starter, true
 	})
 }
 
-func (j *Journal) MarkStarter(id string) error {
-	return j.update(id, func(e *entry) {
+func (j *Journal) MarkStarter(id, key string) error {
+	return j.update(id, key, func(e *entry) {
 		e.settle()
 		e.Starter = true
 	})
 }
 
-func (j *Journal) update(id string, change func(*entry)) error {
+// update applies change to id's entry while it still holds key. --new-key and --new-copy in
+// another run replace the entry, and what happened to the old key says nothing about the new one.
+func (j *Journal) update(id, key string, change func(*entry)) error {
 	path, err := j.path(id)
 	if err != nil {
 		return err
@@ -370,7 +372,7 @@ func (j *Journal) update(id string, change func(*entry)) error {
 		}
 		e, err = read(path)
 	}
-	if err != nil {
+	if err != nil || e.Key != key {
 		return err
 	}
 	change(&e)

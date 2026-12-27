@@ -121,9 +121,9 @@ func TestWhichEntryACopyHas(t *testing.T) {
 			}
 			switch c.ended {
 			case "refused":
-				err = j.Outcome(id, false)
+				err = j.Outcome(id, first.Key, false)
 			case "delivered":
-				err = j.DeliveredCopy(id, "c1", "/copy.jpg", false)
+				err = j.DeliveredCopy(id, first.Key, "c1", "/copy.jpg", false)
 			case "corrupt":
 				err = os.WriteFile(filepath.Join(dir, id+".json"), []byte("{"), 0o600)
 			}
@@ -159,11 +159,11 @@ func TestANewCopyThatIsLostIsNotHeldUpByTheOneWithoutAPhotoKey(t *testing.T) {
 	danaFrom := dana
 	danaFrom.Open, danaFrom.Bare = "open-dana-from", dana.Open
 	j, _, _ := open(t)
-	id, _, err := acquireCopy(j, dana, false, false)
+	id, made, err := acquireCopy(j, dana, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := j.DeliveredCopy(id, "c1", "/copy.jpg", false); err != nil {
+	if err := j.DeliveredCopy(id, made.Key, "c1", "/copy.jpg", false); err != nil {
 		t.Fatal(err)
 	}
 	var nk *NeedsNewKeyError
@@ -216,11 +216,11 @@ func TestFindCopyGivesUpWhenItIsStopped(t *testing.T) {
 // that was sent counts before one that was never billed, and of two that were sent the newer one,
 // which is the one that was asked for last. The other goes, so that it cannot count later.
 func TestWhichOfTwoEntriesCounts(t *testing.T) {
-	lost := func(j *Journal, id string) error { return j.Outcome(id, true) }
-	refused := func(j *Journal, id string) error { return j.Outcome(id, false) }
-	made := func(j *Journal, id string) error { return j.DeliveredCopy(id, "c1", "/copy.jpg", false) }
+	lost := func(j *Journal, id, key string) error { return j.Outcome(id, key, true) }
+	refused := func(j *Journal, id, key string) error { return j.Outcome(id, key, false) }
+	made := func(j *Journal, id, key string) error { return j.DeliveredCopy(id, key, "c1", "/copy.jpg", false) }
 	for what, c := range map[string]struct {
-		first, second func(j *Journal, id string) error
+		first, second func(j *Journal, id, key string) error
 		want          string
 	}{
 		"lost, then refused": {lost, refused, "first"},
@@ -232,11 +232,12 @@ func TestWhichOfTwoEntriesCounts(t *testing.T) {
 	} {
 		for _, names := range [][2]string{{"photo-aaa", "photo-zzz"}, {"photo-zzz", "photo-aaa"}} {
 			j, clock, dir := open(t)
-			for i, end := range []func(j *Journal, id string) error{c.first, c.second} {
-				if _, err := j.AcquireCopy(names[i], dana, false); err != nil {
+			for i, end := range []func(j *Journal, id, key string) error{c.first, c.second} {
+				lease, err := j.AcquireCopy(names[i], dana, false)
+				if err != nil {
 					t.Fatal(err)
 				}
-				if err := end(j, names[i]); err != nil {
+				if err := end(j, names[i], lease.Key); err != nil {
 					t.Fatal(err)
 				}
 				clock.now = clock.now.Add(time.Minute)
@@ -276,13 +277,13 @@ func TestAnUnclearEntryDoesNotHoldUpACopyThatWasSent(t *testing.T) {
 func TestResealBesideACopyThatEnds(t *testing.T) {
 	for range 60 {
 		j, _, dir := open(t)
-		id, _, err := acquireCopy(j, dana, false, false)
+		id, lease, err := acquireCopy(j, dana, false, false)
 		if err != nil {
 			t.Fatal(err)
 		}
 		var wg sync.WaitGroup
 		wg.Go(func() {
-			if err := j.DeliveredCopy(id, "c1", "/copy.jpg", false); err != nil {
+			if err := j.DeliveredCopy(id, lease.Key, "c1", "/copy.jpg", false); err != nil {
 				t.Error(err)
 			}
 		})
@@ -390,10 +391,11 @@ func TestAnEntryOfAnEarlierVersionKeepsItsKey(t *testing.T) {
 	})
 	t.Run("and is still known after it was refused", func(t *testing.T) {
 		j, _, _ := open(t)
-		if _, err := j.Acquire(dana.Open, false); err != nil {
+		old, err := j.Acquire(dana.Open, false)
+		if err != nil {
 			t.Fatal(err)
 		}
-		if err := j.DeliveredCopy(dana.Open, "c1", "/copy.jpg", false); err != nil {
+		if err := j.DeliveredCopy(dana.Open, old.Key, "c1", "/copy.jpg", false); err != nil {
 			t.Fatal(err)
 		}
 		for run := range 2 {

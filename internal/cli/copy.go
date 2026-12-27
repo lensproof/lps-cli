@@ -225,7 +225,7 @@ func runCopy(ctx context.Context, c *cmd, args []string) (map[string]any, *failu
 	}
 	answer, got, ok := readCopyAnswer(res)
 	if !ok {
-		j.Outcome(id, true)
+		j.Outcome(id, lease.Key, true)
 		return nil, &failure{exit: exitTryLater, Code: "unexpected_response", RequestID: res.RequestID(),
 			Message: "The API answered 200, but the answer is not a trace record and a marked photo, so nothing was written.",
 			Hint:    "For an approved organization the copy can be made again without a second charge: " + again}
@@ -251,18 +251,18 @@ func runCopy(ctx context.Context, c *cmd, args []string) (map[string]any, *failu
 	// The copy is billed by now, so keeping its record is not stopped half way.
 	photoID, copyID, kept, err := keepRecord(context.WithoutCancel(ctx), store, key, ref, fileDigest, cf.label, details, answer)
 	if err != nil {
-		j.Outcome(id, true)
+		j.Outcome(id, lease.Key, true)
 		return nil, fail(exitInternal, "record_write_failed", fmt.Sprintf("The copy was made, but its trace record could not be kept, so the copy was not written: %v.", err)).
 			hint("Fix the records folder, then " + again)
 	}
 	_, starter := intHeader(res.Header, "X-Lens-Starter-Remaining")
 	if err := pending.commit(answer.copied); err != nil {
-		j.Outcome(id, true)
+		j.Outcome(id, lease.Key, true)
 		return nil, fail(exitInternal, "output_write_failed", fmt.Sprintf("The copy was made and its record kept, but writing %s failed: %v.", final, unwrapPathErr(err))).
 			hint("Fix the problem, then " + again)
 	}
 	committed = true
-	if err := j.DeliveredCopy(id, copyID, final, starter); err != nil {
+	if err := j.DeliveredCopy(id, lease.Key, copyID, final, starter); err != nil {
 		c.note(fmt.Sprintf("The journal could not be updated: %v.", err))
 	}
 
