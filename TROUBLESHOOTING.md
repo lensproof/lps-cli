@@ -304,7 +304,8 @@ made small. lps says why it read no mark. With `--json`, `reason` is one of thes
 - `no_lookalike`: none of the photos compared looks like the picture.
 - `not_compared`: not everything was compared. Either none of the records could be compared with
   the picture, because each one that lps could open was made with another fingerprint model. Or
-  more photos looked like the picture than the five lps compares.
+  more photos looked like the picture than the five lps compares. A photo kept with two pictures
+  takes two of the five.
 
 Before you stop looking:
 

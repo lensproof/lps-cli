@@ -27,8 +27,8 @@ the exit code and `error.code`, never on `error.message`.
   A `none` has `reason`: `no_mark`, `no_lookalike` or `not_compared`. With `no_mark` it has the
   `photoId` of a photo that looks like the picture, and `photoName` when kept. That photo is not a
   match. Read `verdict` or the exit code. `photosNotCompared` counts photos that looked like the
-  picture and were left out, because `lps` compares at most five. An answer with it is not
-  complete. `--report <path>` also writes the answer to a text file
+  picture and were left out, because `lps` compares at most five kept pictures, and a photo kept
+  with two takes two of them. An answer with it is not complete. `--report <path>` also writes the answer to a text file
   and reports `reportPath`. Use it only when the person asks for a file. The file names who the
   copy is for.
 - `lps records import <file>... --json` reads record files into the records folder, so that

@@ -433,13 +433,17 @@ func shortlist(photos []*tracedPhoto, model string, regions [][]float64) (best [
 	return best, compared, skipped
 }
 
-// candidates is the five best of the photos ranked, and how many were left out because there
-// were five already. A photo that is only saved has no picture here, so it is read first, and one
+// candidates is the five best of the pictures ranked, and how many photos had a picture left out
+// because there were five already. A photo that is only saved has no picture here, so it is read first, and one
 // that cannot be used gives its place to the next.
 func (c *cmd) candidates(ctx context.Context, client *api.Client, key *records.Key, kept *keptPhotos, ranked []lookalike) (best []lookalike, left int, f *failure) {
 	for i, l := range ranked {
 		if len(best) == maxReferences {
-			return best, len(ranked) - i, nil
+			others := map[*tracedPhoto]bool{}
+			for _, other := range ranked[i:] {
+				others[other.photo] = true
+			}
+			return best, len(others), nil
 		}
 		if l.photo.key == nil {
 			if f := c.fetchSaved(ctx, client, key, kept, l.photo); f != nil {
@@ -821,7 +825,7 @@ func (c *cmd) traceResult(input string, picture []byte, key *records.Key, kept *
 		result["reason"] = why
 		line := reasons[why].line
 		if why == reasonNotCompared && found.uncompared > 0 {
-			line = "lps compared the five photos that looked most like this picture, and none of them matches it."
+			line = "lps compared the five kept pictures that looked most like this one, and none of them matches it."
 		}
 		if why == reasonNoMark {
 			photoID, name := kept.photoName(found.alike, key)

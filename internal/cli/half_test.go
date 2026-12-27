@@ -75,11 +75,11 @@ func TestTraceComparesEveryPictureKeptForAPhotoKey(t *testing.T) {
 		}
 	})
 
-	t.Run("pictures left out for want of a place are counted", func(t *testing.T) {
+	t.Run("a photo with pictures left out for want of a place is counted once", func(t *testing.T) {
 		h := newTraceHarness(t)
 		mine := newShot(1, toward(0.6))
 		h.sealed(mine, "local", label)
-		for n := range byte(maxReferences) {
+		for n := range byte(maxReferences + 1) {
 			h.sealed(otherHalf(mine, n, 0.9), "org_0"+string(rune('1'+n)), "")
 		}
 		m := h.expect(exitNoMatch, "", h.suspect)

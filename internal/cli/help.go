@@ -118,7 +118,8 @@ made in the Sign console or on another computer, lps records import reads its re
   none       No mark was found. The picture can still be one of your copies. The answer says
              why. The picture looks like one of your photos and no mark could be read, or none
              of the photos compared looks like it, or not everything was compared. Either no
-             record could be, or more photos looked like it than the five lps compares.
+             record could be, or more photos looked like it than the five lps compares. A photo
+             kept with two pictures takes two of the five.
 
 The answer shows who the copy is for when this computer has its label, and the copy's name
 when it does not. The name is part of the trace record, so keep it private.

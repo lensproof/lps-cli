@@ -617,7 +617,7 @@ func TestTraceSaysWhenMorePhotosLookedLikeThePictureThanItCompared(t *testing.T)
 	const (
 		one  = "1 more photo looked like the picture and was not compared."
 		two  = "2 more photos looked like the picture and were not compared."
-		five = "lps compared the five photos that looked most like this picture, and none of them matches it."
+		five = "lps compared the five kept pictures that looked most like this one, and none of them matches it."
 	)
 	for what, c := range map[string]struct {
 		photos          int
