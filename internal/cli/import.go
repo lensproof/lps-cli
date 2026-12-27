@@ -73,11 +73,25 @@ type importer struct {
 	unmarked           int      // photos with no marked copies, which have nothing to trace
 	noCopy             int      // photos kept for which their export held no copy
 	first              *failure // why the first thing was skipped
+	notes              int      // notices about the files, the first maxListed of them given
 	traced             bool     // a trace record was imported, whose file holds its secrets unsealed
 }
 
-// maxListed is the most skipped things an answer names. A file can hold millions.
+// maxListed is the most skipped things an answer names, and the most notices. A file can hold
+// millions of them.
 const maxListed = 100
+
+// maxQuoted is the most of one piece of text from a file that a message quotes. Every id and
+// suite that lps writes fits in it.
+const maxQuoted = 64
+
+// quoted is the start of a piece of text from a file.
+func quoted(text string) string {
+	if r := []rune(text); len(r) > maxQuoted {
+		return string(r[:maxQuoted]) + "..."
+	}
+	return text
+}
 
 func (im *importer) skip(path string, f *failure) {
 	if im.first == nil {
@@ -91,7 +105,9 @@ func (im *importer) skip(path string, f *failure) {
 
 // note says something about one file, with its name and the labels made safe to show.
 func (im *importer) note(format string, args ...any) {
-	im.c.note(api.Printable(fmt.Sprintf(format, args...)))
+	if im.notes++; im.notes <= maxListed {
+		im.c.note(api.Printable(fmt.Sprintf(format, args...)))
+	}
 }
 
 // about is f, naming the part of an export that it is about.
@@ -201,6 +217,9 @@ func (im *importer) answer(stopped *failure) (map[string]any, *failure) {
 			im.note("No label: copy %s from %s. To add one, import its trace record with --for <label>.", row.CopyID, row.File)
 		}
 		row.Label, row.File = api.Printable(row.Label), api.Printable(row.File)
+	}
+	if more := im.notes - maxListed; more > 0 {
+		c.note(fmt.Sprintf("%d more notices, not listed.", more))
 	}
 	result := map[string]any{"action": "import", "copiesKept": im.kept, "alreadyHere": im.here, "labelsKept": im.labels,
 		"copies": im.copies, "skipped": im.skipped, "skippedCount": im.skippedCount,
@@ -363,7 +382,7 @@ func (im *importer) trace(ctx context.Context, path string, data []byte) *failur
 }
 
 func (im *importer) notUsed(path, copyID, kept, label string) {
-	im.note("%s: copy %s is kept for %s, and stays so. The label %s was not used.", path, copyID, kept, label)
+	im.note("%s: copy %s is kept for %s, and stays so. The label %s was not used.", path, copyID, quoted(kept), quoted(label))
 }
 
 // countLabel reads back who a copy is kept for after label was written beside it, sealed when key
@@ -468,10 +487,10 @@ func (im *importer) export(ctx context.Context, path string, r io.Reader) *failu
 		if records.IsID(rec.PhotoID) && records.IsID(rec.CopyID) {
 			failed[rec.PhotoID+"/"+rec.CopyID] = f
 		}
-		im.skip(path, about(f, "copy "+rec.CopyID+" of photo "+rec.PhotoID))
+		im.skip(path, about(f, "copy "+quoted(rec.CopyID)+" of photo "+quoted(rec.PhotoID)))
 	}
 	skipLabel := func(l records.Label, f *failure) {
-		im.skip(path, about(f, "the label of copy "+l.CopyID+" of photo "+l.PhotoID))
+		im.skip(path, about(f, "the label of copy "+quoted(l.CopyID)+" of photo "+quoted(l.PhotoID)))
 	}
 	// A copy or a label of the wrong form is skipped as it is read and not held, so that a file of
 	// millions of them takes no memory.
@@ -492,7 +511,7 @@ func (im *importer) export(ctx context.Context, path string, r io.Reader) *failu
 				if f == errUnmarked {
 					im.unmarked++
 				} else {
-					im.skip(path, about(f, "photo "+rec.PhotoID))
+					im.skip(path, about(f, "photo "+quoted(rec.PhotoID)))
 				}
 			}
 		}

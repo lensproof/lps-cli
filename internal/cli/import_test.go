@@ -1422,6 +1422,94 @@ func TestImportDecodesNoPictureOnceTheRunHasStopped(t *testing.T) {
 	}
 }
 
+func TestImportQuotesOnlyTheStartOfWhatAFileSays(t *testing.T) {
+	long := strings.Repeat("x", 100_000)
+	short := func(t *testing.T, texts ...string) {
+		t.Helper()
+		for _, text := range texts {
+			if len(text) > 600 {
+				t.Errorf("%d bytes: %.200s", len(text), text)
+			}
+		}
+	}
+
+	t.Run("in what was skipped", func(t *testing.T) {
+		h := newTraceHarness(t)
+		export, kept := h.exportOf(h.key, newShot(1, toward(0.9)))
+		photo := export.Records[0]
+		suite, keyID := photo, photo
+		suite.PhotoID, suite.Suite = strings.Repeat("a", 32), long
+		keyID.PhotoID, keyID.KeyID = strings.Repeat("b", 32), long
+		export.Records = append(export.Records, suite, keyID,
+			records.Record{Version: 1, OrgID: "org_01TEST", PhotoID: long, CopyID: long, Copy: "x"},
+			records.Record{PhotoID: long, Photo: "x"})
+		export.Labels = append(export.Labels, records.Label{PhotoID: long, CopyID: long})
+		m := h.imports(exitRefused, "record_unreadable", h.recordFile("export.json", export))
+		skipped := listOf(t, m, "skipped")
+		if len(skipped) != 5 || tally(t, m)[0] != len(kept) {
+			t.Fatalf("%v", tally(t, m))
+		}
+		for _, s := range skipped {
+			short(t, s["message"].(string))
+		}
+		message, _ := failureOf(m)
+		short(t, message)
+		// An id and a suite that lps writes are quoted whole.
+		all := h.stdout.String()
+		for _, want := range []string{suite.PhotoID, keyID.PhotoID, "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"} {
+			if !strings.Contains(all, want) {
+				t.Errorf("no %s", want)
+			}
+		}
+	})
+
+	t.Run("in a notice about labels", func(t *testing.T) {
+		h := newTraceHarness(t)
+		export, kept := h.exportOf(h.key, newShot(1, toward(0.9)))
+		var files []string
+		for i, text := range []string{long, "other " + long} {
+			sealed, err := h.key.SealLabel(kept[0].PhotoID, kept[0].CopyID, text)
+			if err != nil {
+				t.Fatal(err)
+			}
+			export.Labels = []records.Label{sealed}
+			files = append(files, h.recordFile("export"+string(rune('1'+i))+".json", export))
+		}
+		said := notices(h.imports(exitOK, "", files...))
+		if !strings.Contains(said, "was not used") {
+			t.Fatalf("no notice, so this proves nothing: %.300s", said)
+		}
+		for _, line := range strings.Split(said, "\n") {
+			short(t, line)
+		}
+	})
+
+	t.Run("as many notices as skipped things", func(t *testing.T) {
+		h := newTraceHarness(t)
+		a := newShot(1, toward(0.9))
+		export, _ := h.exportOf(h.key, a)
+		export.Labels = []records.Label{}
+		for range 149 {
+			copied, err := h.key.Seal("org_01TEST", h.trace(a, "org_01TEST"), false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			export.Records = append(export.Records, copied)
+		}
+		file := h.recordFile("export.json", export)
+		said := notices(h.imports(exitOK, "", file))
+		if n := strings.Count(said, "No label:"); n != 100 || !strings.Contains(said, "50 more notices, not listed.") {
+			t.Errorf("%d notices of a copy with no label", n)
+		}
+		if code := h.run("records", "import", file); code != exitOK {
+			t.Fatal(code)
+		}
+		if said := h.stderr.String(); strings.Count(said, "No label:") != 100 || !strings.Contains(said, "50 more notices, not listed.") {
+			t.Errorf("%d lines of a copy with no label", strings.Count(said, "No label:"))
+		}
+	})
+}
+
 func TestImportReadsAnExportLargerThanOneRecord(t *testing.T) {
 	h := newTraceHarness(t)
 	var shots []shot

@@ -267,11 +267,12 @@ func (k *Key) open(kind, orgID, keyID, photoID, sealed string) ([]byte, error) {
 
 // check refuses a record that this key or this version of lps cannot open, with the reason.
 func (k *Key) check(r Record) error {
+	// The suite and the key id are quoted from the record, which can be long.
 	if r.Suite != "" && r.Suite != Suite {
-		return fmt.Errorf("the record is sealed with a suite this lps does not know: %q", r.Suite)
+		return fmt.Errorf("the record is sealed with a suite this lps does not know: %.64q", r.Suite)
 	}
 	if r.KeyID != "" && r.KeyID != k.ID() {
-		return fmt.Errorf("%w: %q, and this key file is %s", ErrOtherKey, r.KeyID, k.ID())
+		return fmt.Errorf("%w: %.64q, and this key file is %s", ErrOtherKey, r.KeyID, k.ID())
 	}
 	return nil
 }

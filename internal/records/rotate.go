@@ -146,7 +146,7 @@ type parser func(data []byte) (sealedFile, error)
 var errDamaged = errors.New("the file is damaged, or it does not belong there")
 
 func unknownForm(version int, suite string) error {
-	return fmt.Errorf("the file is sealed in a form this lps does not know: version %d, suite %q", version, suite)
+	return fmt.Errorf("the file is sealed in a form this lps does not know: version %d, suite %.64q", version, suite)
 }
 
 // photoPart reads the photo.json of one photo's folder.
