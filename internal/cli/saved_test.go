@@ -1017,7 +1017,7 @@ func TestTraceRemoteCountsACopyOnceAndKeepsWhatIsHere(t *testing.T) {
 	h.keepSealed(h.key, dana, "local", label)
 	savedDana := h.saveCopy(dana)
 	elsewhere, savedOther := h.put(a)
-	_, plainTrace := h.plain(newShot(2, toward(0.6)), "org_01TEST", "Pat")
+	_, plainTrace := h.plain(newShot(2, toward(0.6)), "org_01TEST", "Patricia")
 	h.saveCopy(plainTrace)
 	h.tr.shows = a.picture
 	hereDana := records.PhotoID(a.key, "local")
@@ -1043,7 +1043,7 @@ func TestTraceRemoteCountsACopyOnceAndKeepsWhatIsHere(t *testing.T) {
 	if m["name"] != elsewhere || m["photoId"] != savedOther.PhotoID || m["label"] != nil || m["copiesChecked"] != 2.0 || m["recordsNotOpened"] != 0.0 {
 		t.Fatalf("%v", m)
 	}
-	h.nothingOf("Dana", "Pat", hereDana)
+	h.nothingOf("Dana", "Patricia", hereDana)
 }
 
 // The copy id does not depend on the organization, so it finds the label that is here even

@@ -324,8 +324,15 @@ func (h *traceHarness) sentTo(path string) []got {
 	return found
 }
 
+// nothingOf says that no request holds any of words. A request has a random key in base64, where three
+// letters turn up by chance, so a name needs more than that.
 func (h *traceHarness) nothingOf(words ...string) {
 	h.t.Helper()
+	for _, word := range words {
+		if len(word) < 4 {
+			h.t.Fatalf("%q is too short to look for in a random key", word)
+		}
+	}
 	for _, r := range h.api.requests() {
 		var all strings.Builder
 		r.header.Write(&all)
@@ -680,8 +687,8 @@ func TestTraceFindsEveryCopyOfAPhotoHoweverItIsKept(t *testing.T) {
 	a := newShot(1, toward(0.9))
 	for _, target := range []string{"plain", "sealed", "both"} {
 		h := newTraceHarness(t)
-		plainName, plainTrace := h.plain(a, "org_SERVER", "Pat")
-		sealedName, sealedRecord := h.sealed(a, "local", "Sam")
+		plainName, plainTrace := h.plain(a, "org_SERVER", "Patricia")
+		sealedName, sealedRecord := h.sealed(a, "local", "Samantha")
 		// One copy kept both ways, with its label on the sealed one only.
 		_, both := h.plain(a, "org_SERVER", "")
 		bothRecord := h.keepSealed(h.key, both, "local", label)
@@ -689,9 +696,9 @@ func TestTraceFindsEveryCopyOfAPhotoHoweverItIsKept(t *testing.T) {
 		var name, photoID, who string
 		switch target {
 		case "plain":
-			name, photoID, who = plainName, plainTrace.PhotoID, "Pat"
+			name, photoID, who = plainName, plainTrace.PhotoID, "Patricia"
 		case "sealed":
-			name, photoID, who = sealedName, sealedRecord.PhotoID, "Sam"
+			name, photoID, who = sealedName, sealedRecord.PhotoID, "Samantha"
 		case "both":
 			name, photoID, who = both.Name, bothRecord.PhotoID, label
 		}
@@ -711,7 +718,7 @@ func TestTraceFindsEveryCopyOfAPhotoHoweverItIsKept(t *testing.T) {
 			t.Errorf("%s: the API refuses a name sent twice, and needs each once: %v", target, sent)
 		}
 		h.noSecrets(name)
-		h.nothingOf("Pat", "Sam", "Dana")
+		h.nothingOf("Patricia", "Samantha", "Dana")
 	}
 }
 
@@ -998,8 +1005,8 @@ func TestTraceTriesTheNextPhotoUntilAMarkMatches(t *testing.T) {
 		h := newTraceHarness(t)
 		a, b := newShot(1, toward(0.9)), newShot(2, toward(0.8))
 		h.sealed(a, "local", label)
-		h.sealed(a, "local", "Sam")
-		h.sealed(b, "local", "Kim")
+		h.sealed(a, "local", "Samantha")
+		h.sealed(b, "local", "Kimberly")
 		h.tr.shows, h.tr.marks = a.picture, c.marks
 		if !c.onlyFirst {
 			h.tr.also = [][]byte{b.picture}
@@ -1028,7 +1035,7 @@ func TestTraceTriesTheNextPhotoUntilAMarkMatches(t *testing.T) {
 			}
 		}
 		h.noSecrets(named)
-		h.nothingOf("Dana", "Sam", "Kim")
+		h.nothingOf("Dana", "Samantha", "Kimberly")
 	}
 }
 
