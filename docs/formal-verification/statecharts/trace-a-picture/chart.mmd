@@ -1,0 +1,48 @@
+---
+title: "Tracing a leaked picture"
+---
+stateDiagram-v2
+  state "Legend" as legend {
+    lg0: Answer
+    lg1: Running
+    lg2: Needs you
+    lg3: Start
+  }
+  class lg0 teal
+  class lg1 blue
+  class lg2 yellow
+  class lg3 tan
+  s0: You have a picture
+  s1: No records to compare, picture not sent
+  s2: Finding look-alikes
+  s3: Try again later, not billed
+  s4: None
+  s5: Comparing with your closest photos
+  s6: Reading the hidden mark
+  s7: Matched
+  s8: Lead, unconfirmed
+  [*] --> s0
+  s0 --> s1: you run lps trace [no records here]
+  s0 --> s2: you run lps trace
+  s2 --> s3: the answer is lost
+  s2 --> s4: nothing looks alike
+  s2 --> s5: some photos look alike
+  s3 --> s2: you run it again
+  s5 --> s3: the answer is lost
+  s5 --> s6: one photo matches
+  s5 --> s4: no photo matches
+  s6 --> s4: no mark is read
+  s6 --> s3: the answer is lost
+  s6 --> s7: the secret mark matches one copy
+  s6 --> s8: only the public mark is read or no mark is read [a lead was found]
+  s6 --> s5: not settled, other photos are left
+  s5 --> s8: no other photo matches [a lead was found]
+  class s0 tan
+  class s1 yellow
+  class s2 blue
+  class s3 yellow
+  class s4 teal
+  class s5 blue
+  class s6 blue
+  class s7 teal
+  class s8 teal

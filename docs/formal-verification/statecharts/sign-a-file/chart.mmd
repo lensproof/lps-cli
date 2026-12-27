@@ -1,0 +1,36 @@
+---
+title: "Signing a file when the answer is lost"
+---
+stateDiagram-v2
+  state "Legend" as legend {
+    lg0: Settled
+    lg1: Running
+    lg2: Needs you
+  }
+  class lg0 teal
+  class lg1 blue
+  class lg2 yellow
+  s0: Not signed
+  s1: Signing
+  s2: Signed
+  s3: Answer lost, about to retry
+  s4: Stopped, may be billed
+  s5: Asks before signing again
+  [*] --> s0
+  s0 --> s1: you run lps sign
+  s1 --> s0: the API refuses, nothing is billed
+  s1 --> s2: the signed file arrives
+  s1 --> s3: the answer is lost
+  s3 --> s1: lps retries with the same key [approved, same day]
+  s3 --> s4: retries end, or the run is stopped
+  s1 --> s4: the API refuses this try
+  s4 --> s1: you run it again, same key [approved, same day]
+  s4 --> s5: you run it again [a day later, or a starter workspace]
+  s5 --> s1: you add --new-key
+  s1 --> s5: the free replay is already used
+  class s0 teal
+  class s1 blue
+  class s2 teal
+  class s3 blue
+  class s4 yellow
+  class s5 yellow

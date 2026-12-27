@@ -1,0 +1,41 @@
+---
+title: "Moving your records to a new key"
+---
+stateDiagram-v2
+  state "Legend" as legend {
+    lg0: Settled
+    lg1: Running
+    lg2: Needs you
+  }
+  class lg0 teal
+  class lg1 blue
+  class lg2 yellow
+  s0: Everything on the old key
+  s1: Moving records
+  s2: Waiting for another lps run
+  s3: Gave up waiting, nothing changed
+  s4: Stopped part way, every file still opens
+  s5: Moving unfinished copies
+  s6: Moved, except files that do not open
+  s7: Everything on the new key
+  [*] --> s0
+  s0 --> s1: you run rotate
+  s0 --> s2: you run rotate [another run is using the records]
+  s1 --> s4: the disk fails, or the run is stopped
+  s2 --> s1: the other run ends
+  s2 --> s3: the time limit runs out
+  s1 --> s5: every record has been tried
+  s3 --> s2: you run rotate [another run is using the records]
+  s4 --> s1: you run rotate
+  s5 --> s4: the disk fails, or the run is stopped
+  s5 --> s6: copies move [a file did not open]
+  s3 --> s1: you run rotate
+  s5 --> s7: copies move [every file opened]
+  class s0 teal
+  class s1 blue
+  class s2 blue
+  class s3 yellow
+  class s4 yellow
+  class s5 blue
+  class s6 yellow
+  class s7 teal

@@ -1,0 +1,44 @@
+---
+title: "Making a marked copy for one person"
+---
+stateDiagram-v2
+  state "Legend" as legend {
+    lg0: Settled
+    lg1: Running
+    lg2: Needs you
+  }
+  class lg0 teal
+  class lg1 blue
+  class lg2 yellow
+  s0: No copy yet
+  s1: Making the copy
+  s2: Copy made, record not kept yet
+  s3: Stopped, may be billed
+  s4: Asks before another copy
+  s5: Record kept, file not written yet
+  s6: File written, not noted yet
+  s7: Copy saved and traceable
+  [*] --> s0
+  s0 --> s1: you run lps copy --for Dana
+  s1 --> s0: the API refuses, nothing is billed
+  s1 --> s2: the marked photo arrives
+  s1 --> s3: no copy arrives, or the run is killed
+  s2 --> s3: the disk fails, or the run is killed
+  s2 --> s5: its trace record is kept
+  s3 --> s1: you run it again, same key [approved, same day]
+  s3 --> s4: you run it again [a day later, or a starter workspace]
+  s4 --> s1: you add --new-copy
+  s5 --> s3: the disk fails, or the run is killed
+  s5 --> s6: the file is written
+  s6 --> s7: lps notes it is delivered
+  s6 --> s3: the disk fails, or the run is killed
+  s7 --> s4: you ask for the same copy again
+  s1 --> s4: the free replay is already used
+  class s0 teal
+  class s1 blue
+  class s2 blue
+  class s3 yellow
+  class s4 yellow
+  class s5 blue
+  class s6 blue
+  class s7 teal

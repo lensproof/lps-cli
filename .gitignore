@@ -2,3 +2,5 @@
 /dist/
 .DS_Store
 .lps-state/
+# Scratch checks for scripts/formal-verify.sh --run
+docs/formal-verification/models/**/*Scratch*

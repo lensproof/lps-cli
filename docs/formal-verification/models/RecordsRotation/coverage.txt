@@ -1,0 +1,8 @@
+# Files this model covers. scripts/formal-verify.sh prints STALE when one differs from the digest.
+internal/cli/copy.go
+internal/cli/records.go
+internal/cli/rotate.go
+internal/journal/copies.go
+internal/records/rotate.go
+internal/records/store.go
+sha256:3923a0c9920f1007ff32358a7799d9bee26714d6bd5021ba08ee1491427c2135

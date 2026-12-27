@@ -1,0 +1,62 @@
+# Formal verification
+
+TLA+ models of the lps state machines in which a bad order of steps costs money or a record. Tests check the orders
+that someone thought of. TLC checks every order within the bounds of each model. Each model has one skill, which says
+when to run it, what it covers and what it leaves out.
+
+| Model | Skill | Properties |
+|---|---|---|
+| [`SigningKey`](models/SigningKey/SigningKey.tla) | [`formal-signing-key`](../../.claude/skills/formal-signing-key/SKILL.md) | `KeyIsChargedOnce`, `BilledKeyIsKnown`, `NewestKeyIsKept`, `KeysAreAsked` |
+| [`MarkedCopy`](models/MarkedCopy/MarkedCopy.tla) | [`formal-marked-copy`](../../.claude/skills/formal-marked-copy/SKILL.md) | `WrittenCopyIsTraceable`, `KeyIsChargedOnce`, `CopiesAreAsked`, `OnePhotoKey` |
+| [`RecordsRotation`](models/RecordsRotation/RecordsRotation.tla) | [`formal-records-rotation`](../../.claude/skills/formal-records-rotation/SKILL.md) | `EveryFileIsWhole`, `BilledCopyIsKept`, `NewKeyOpensAll`, `NewKeyOpensEntry`, `DoneIsTrue`, `RerunSucceeds` |
+| [`RecordsImport`](models/RecordsImport/RecordsImport.tla) | [`formal-records-import`](../../.claude/skills/formal-records-import/SKILL.md) | `CopyHasItsOwnPicture`, `PersonStays`, `LabelHasRecord`, `SaysWhatIsKept` |
+
+`lps trace` and `lps login` have no model. A trace changes nothing on disk, and login has one saved key. `lps records
+save` and `delete --remote` have none either: they send whole records in order, and the API keeps the state.
+The charts of the user's flows are in [`statecharts/`](statecharts/README.md).
+
+## Run
+
+```bash
+scripts/formal-verify.sh                 # every model, one after another
+scripts/formal-verify.sh SigningKey      # one model. Several can run at once in separate shells
+scripts/formal-verify.sh --drift         # only: did covered code change? No Java
+scripts/formal-verify.sh --list
+scripts/formal-verify.sh --run SPEC.tla CFG    # one scratch configuration
+```
+
+It needs Java 11 or later (`JAVA`, `PATH`, or Homebrew's `openjdk`). It downloads TLC 1.8.0 once to
+`~/.cache/lens-formal/` and checks its SHA-256. It is not part of `scripts/check.sh` or CI.
+
+Exit 0: all as expected. Exit 1: a `FAIL` or `MISSED`. Exit 3: only `STALE`. Exit 1 hides exit 3, so read the lines.
+
+## Configurations
+
+| File | What it is | TLC must report |
+|---|---|---|
+| `<Model>.cfg` | The code as it is | no violation (`PASS`) |
+| `<Model>.mutant-*.cfg` | One guard removed | a violation (`CAUGHT`) |
+| `<Model>.mutant-limit-*.cfg` | A limit that the code accepts and says why | a violation (`CAUGHT`) |
+| `<Model>.finding-*.cfg` | An open defect | a violation (`FINDING`) |
+
+When a finding is fixed, make its guard a constant that is `TRUE` in `<Model>.cfg`, and turn the `finding-` file into a
+`mutant-` file. Scratch files (`*Scratch*`) are ignored by git.
+
+## Rules
+
+- One step of a model is one step that other runs cannot get between: a rename, a link, a request, or work under a lock.
+- Name functions in a model's code map, not line numbers.
+- State a property over what the user pays, keeps or is told.
+- A pass counts only if each step can happen. Run TLC with `-coverage 1` after you edit an action. Only `SavesCopy`,
+  `RotateTears` and `EarlyLabel` never happen in the main configurations, because they belong to mutants.
+- When a path needs unlikely timing, name the assumption as a constant. Do not add a silent guard.
+- A finding stays a finding until the code is fixed. Reproduce it with a test or the binary first.
+
+## Findings
+
+| Model | Finding | State |
+|---|---|---|
+| RecordsRotation | `finding-old-key-after-rotate`: a copy made with the old key after rotate has ended keeps its record under the old key, and `lps copy` does not say so | open |
+| SigningKey | A run recorded how its send ended on the key of another run (`mutant-outcome-on-another-key`) | fixed 2026-12-27 |
+| SigningKey | Two runs wrote the entry over each other (`mutant-journal-unlocked`, `mutant-newest-key-overwritten`) | fixed 2026-12-27 |
+| SigningKey | After a day of sleep, a retry or a first send went out with a key that the API had forgotten (`mutant-retry-with-old-key`, `mutant-retry-forgets-other-runs`, `mutant-first-send-with-old-key`) | fixed 2026-12-27 |
