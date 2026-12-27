@@ -384,3 +384,49 @@ func TestRotateSaysWhenItCannotReachTheStateFolder(t *testing.T) {
 	}
 	h.expect(exitNeedsNewKey, "copy_exists", h.photo, "--for", label, "--key-file", k2)
 }
+
+// Without its records lps does not know the photo any more, and --photo-key-from is how to go on.
+// The state folder still knows that the copy was made.
+func TestCopyAsksAgainAfterADeleteAlsoWithPhotoKeyFrom(t *testing.T) {
+	for _, form := range [][]string{nil, {"--plain-record"}} {
+		key := photoKey()
+		h := newCopyHarness(t, sameKeyReplies(t, key, 3)...)
+		made := h.expect(exitOK, "", append([]string{h.photo, "--for", "Dana"}, form...)...)
+		record := h.file("record.json", nil)
+		if data, err := json.Marshal(copyTrace(key)); err != nil || os.WriteFile(record, data, 0o600) != nil {
+			t.Fatal(err)
+		}
+		if code := h.run("records", "delete", "--yes", made["photoId"].(string)); code != exitOK {
+			t.Fatal(code, h.stderr.String())
+		}
+		again := append([]string{h.photo, "--for", "Dana", "--photo-key-from", record, "-o", filepath.Join(h.dir, "again.jpg")}, form...)
+		h.expect(exitNeedsNewKey, "copy_exists", again...)
+		if n := len(h.photosSent()); n != 1 {
+			t.Fatalf("%v: %d copies were sent", form, n)
+		}
+		// Someone else has no copy yet, and --new-copy is the way on.
+		h.expect(exitOK, "", append([]string{h.photo, "--for", "Sam", "--photo-key-from", record}, form...)...)
+		h.expect(exitOK, "", append(again, "--new-copy")...)
+	}
+}
+
+// A copy that was lost can still be had without a charge, by the command that asked for it.
+func TestCopyWithPhotoKeyFromSaysHowToGetALostCopy(t *testing.T) {
+	key := photoKey()
+	h := newCopyHarness(t)
+	h.copies(append([]reply{{status: 200, body: []byte("cut off")}}, sameKeyReplies(t, key, 1)...)...)
+	h.expect(exitTryLater, "unexpected_response", h.photo, "--for", "Dana")
+	record := h.file("record.json", nil)
+	if data, err := json.Marshal(copyTrace(key)); err != nil || os.WriteFile(record, data, 0o600) != nil {
+		t.Fatal(err)
+	}
+	m := h.expect(exitNeedsNewKey, "needs_new_key", h.photo, "--for", "Dana", "--photo-key-from", record)
+	said := h.stdout.String()
+	if !strings.Contains(said, "without --photo-key-from") || !strings.Contains(said, "--new-copy") || strings.Contains(said, "more than a day ago") {
+		t.Errorf("%v", m)
+	}
+	h.expect(exitOK, "", h.photo, "--for", "Dana")
+	if keys := h.photosSent(); len(keys) != 2 || keys[0] != keys[1] {
+		t.Errorf("sent with the keys %v", keys)
+	}
+}

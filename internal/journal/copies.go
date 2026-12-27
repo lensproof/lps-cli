@@ -25,6 +25,7 @@ type RecordsKey interface {
 type Copy struct {
 	Photo string     // the ID of the photo, which the file names of its copies start with
 	Open  string     // the ID of the copy itself, which was its file name before v0.5.0
+	Bare  string     // Open as it is without a photo key given, when one is given
 	Key   RecordsKey // nil without a records key
 }
 
@@ -92,7 +93,9 @@ func (j *Journal) lockCopies(ctx context.Context) (unlock func(), err error) {
 //
 // An entry that c's key does not open may be c's. Unless newCopy asks for a new copy anyway, it is
 // refused with a NeedsNewKeyError when it may be billed, and when it brought a file and recorded
-// does not say that a record of that copy is kept, which says who the copy was for.
+// does not say that a record of that copy is kept, which says who the copy was for. An entry of the
+// same copy without a photo key given is refused in the same way, because it is another copy to the
+// API and the same one to whoever asks for it.
 func (j *Journal) FindCopy(ctx context.Context, c Copy, recorded func(copyID string) bool, newCopy bool) (id string, unlock func(), err error) {
 	unlock, err = j.lockCopies(ctx)
 	if err != nil {
@@ -107,7 +110,7 @@ func (j *Journal) FindCopy(ctx context.Context, c Copy, recorded func(copyID str
 	var unclear *NeedsNewKeyError
 	for _, f := range files {
 		name, isEntry := strings.CutSuffix(f.Name(), ".json")
-		if !isEntry || name != c.Open && !strings.HasPrefix(name, c.Photo+"-") {
+		if !isEntry || name != c.Open && name != c.Bare && !strings.HasPrefix(name, c.Photo+"-") {
 			continue
 		}
 		path := filepath.Join(j.dir, f.Name())
@@ -116,8 +119,15 @@ func (j *Journal) FindCopy(ctx context.Context, c Copy, recorded func(copyID str
 			continue
 		}
 		yes, known := c.is(e)
-		if name == c.Open { // left by an lps before v0.5.0
+		bare := false
+		if c.Bare != "" && !yes {
+			bare, _ = Copy{Open: c.Bare, Key: c.Key}.is(e)
+		}
+		switch name { // left by an lps before v0.5.0
+		case c.Open:
 			yes, known = true, true
+		case c.Bare:
+			bare = true
 		}
 		switch {
 		case errors.Is(err, errCorrupt) && name == c.Open && newCopy:
@@ -132,6 +142,8 @@ func (j *Journal) FindCopy(ctx context.Context, c Copy, recorded func(copyID str
 			best, mine = e, slices.Insert(mine, 0, name)
 		case yes:
 			mine = append(mine, name)
+		case bare && e.sent():
+			unclear = &NeedsNewKeyError{Key: e.Key, Bare: true, Delivered: !e.DeliveredAt.IsZero(), Output: e.Output, FirstSentAt: e.ExposedAt}
 		case !known && c.Key != nil && e.KeyID == c.Key.ID():
 			unclear = &NeedsNewKeyError{Corrupt: true, File: path}
 		case !known && (e.maybeSent() || !e.DeliveredAt.IsZero() && !recorded(e.CopyID)):

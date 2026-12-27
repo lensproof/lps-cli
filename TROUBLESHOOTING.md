@@ -117,11 +117,13 @@ to sign it again and pay for it. For `lps copy` the flag is `--new-copy`.
 `idempotency_replay_limit` clears at 00:00 UTC.
 
 `lps copy` also says `needs_new_key` when it finds an entry for a copy of the same photo and cannot
-tell who that copy was for. This one may be the same copy, so nothing is sent.
+tell who that copy was for, or when the copy may have been billed already. Nothing is sent.
 
 - The entry was made with another records key. The message and `recordsKeyId` give the key id. Run the
   command with that key, and without `--plain-record`. If `lps records rotate` replaced that key, run
   the same rotate again first, with the same `LPS_STATE_DIR`. It moves the entry to the new key.
+- Or the same command ran before without `--photo-key-from`, and its copy was lost. Run it without that
+  flag, which sends the same `Idempotency-Key`.
 - Or the entry's file is damaged. The message names the file. Every new copy of that photo asks until
   the file is removed, which happens 30 days after it was written. You can delete it yourself, once
   you know from `lps usage` what was billed.

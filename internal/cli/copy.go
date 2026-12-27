@@ -161,6 +161,10 @@ func runCopy(ctx context.Context, c *cmd, args []string) (map[string]any, *failu
 	name, _ := json.Marshal([]string{"/v1/copies", fileDigest, cf.label, cf.aiSource, cf.aiOversight, givenKey})
 	photo, _ := json.Marshal([]string{"/v1/copies", fileDigest})
 	which := journal.Copy{Photo: journal.ID(client.Origin, photo), Open: journal.ID(client.Origin, name)}
+	if givenKey != "" {
+		bare, _ := json.Marshal([]string{"/v1/copies", fileDigest, cf.label, cf.aiSource, cf.aiOversight, ""})
+		which.Bare = journal.ID(client.Origin, bare)
+	}
 	if key != nil {
 		which.Key = key
 	}
@@ -502,6 +506,11 @@ func copyNeedsNew(nk *journal.NeedsNewKeyError) *failure {
 		return &failure{exit: exitNeedsNewKey, Code: "copy_exists", PreviousKey: nk.Key,
 			Message: fmt.Sprintf("This copy was already made and written to %s. Nothing was sent.", nk.Output),
 			Hint:    "Use the file already written. To make another copy, add --new-copy. That is billed."}
+	}
+	if nk.Bare {
+		return &failure{exit: exitNeedsNewKey, Code: "needs_new_key", PreviousKey: nk.Key,
+			Message: "Making this copy could be billed a second time: " + nk.Error() + ". Nothing was sent.",
+			Hint:    "Run the same command without --photo-key-from. It sends the same Idempotency-Key. To make another copy, add --new-copy. That is billed."}
 	}
 	return &failure{exit: exitNeedsNewKey, Code: "needs_new_key", PreviousKey: nk.Key,
 		Message: "Making this copy again could be billed: " + nk.Error() + ".",

@@ -75,6 +75,7 @@ func TestWhichEntryACopyHas(t *testing.T) {
 	sam := Copy{Photo: "photo", Open: "open-sam", Key: testKey("k1")}
 	otherKey := dana.with(testKey("k2"))
 	otherPhoto := Copy{Photo: "photo2", Open: "open-dana2", Key: testKey("k2")}
+	danaFrom := Copy{Photo: "photo", Open: "open-dana-from", Bare: "open-dana", Key: testKey("k1")}
 	for what, c := range map[string]struct {
 		first    Copy
 		ended    string // how the first run ended: "" for a crash, or refused, delivered or corrupt
@@ -95,6 +96,13 @@ func TestWhichEntryACopyHas(t *testing.T) {
 		"another records key, maybe billed, others are": {first: dana, second: otherKey, recorded: true, want: "ask"},
 		"another photo":                                 {first: dana, second: otherPhoto, want: "mint"},
 		"a damaged entry":                               {first: dana, ended: "corrupt", second: dana, want: "ask"},
+		"made, then with a photo key given":             {first: dana, ended: "delivered", second: danaFrom, want: "ask"},
+		"made and recorded, then with a key given":      {first: dana, ended: "delivered", second: danaFrom, recorded: true, want: "ask"},
+		"made unsealed, then with a photo key given":    {first: dana.with(nil), ended: "delivered", second: danaFrom, want: "ask"},
+		"maybe billed, then with a photo key given":     {first: dana, second: danaFrom, want: "ask"},
+		"never billed, then with a photo key given":     {first: dana, ended: "refused", second: danaFrom, want: "mint"},
+		"someone else's, then with a photo key given":   {first: sam, ended: "delivered", second: danaFrom, want: "mint"},
+		"a photo key given both times":                  {first: danaFrom, second: danaFrom, want: "reuse"},
 	} {
 		t.Run(what, func(t *testing.T) {
 			j, _, dir := open(t)
@@ -136,6 +144,46 @@ func TestWhichEntryACopyHas(t *testing.T) {
 }
 
 // A run that cannot get the lock ends when it is told to, and has not taken a key.
+// Someone said with --new-copy that they want another copy. When that one is lost, it is not asked
+// about again, and it keeps its key.
+func TestANewCopyThatIsLostIsNotHeldUpByTheOneWithoutAPhotoKey(t *testing.T) {
+	danaFrom := dana
+	danaFrom.Open, danaFrom.Bare = "open-dana-from", dana.Open
+	j, _, _ := open(t)
+	id, _, err := acquireCopy(j, dana, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := j.DeliveredCopy(id, "c1", "/copy.jpg", false); err != nil {
+		t.Fatal(err)
+	}
+	var nk *NeedsNewKeyError
+	if _, _, err := acquireCopy(j, danaFrom, false, false); !errors.As(err, &nk) || !nk.Delivered || nk.Output != "/copy.jpg" {
+		t.Fatalf("%v, %+v", err, nk)
+	}
+	_, first, err := acquireCopy(j, danaFrom, false, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, again, err := acquireCopy(j, danaFrom, false, false); err != nil || again.Key != first.Key {
+		t.Fatalf("%v, the same key: %v", err, again.Key == first.Key)
+	}
+}
+
+// Before v0.5.0 the file of an entry was named by the copy, and held nothing about it.
+func TestAPhotoKeyGivenFindsAnEntryOfAnEarlierVersion(t *testing.T) {
+	danaFrom := dana
+	danaFrom.Open, danaFrom.Bare = "open-dana-from", dana.Open
+	j, _, _ := open(t)
+	if _, err := j.Acquire(dana.Open, false); err != nil {
+		t.Fatal(err)
+	}
+	var nk *NeedsNewKeyError
+	if _, _, err := acquireCopy(j, danaFrom, false, false); !errors.As(err, &nk) {
+		t.Fatal(err)
+	}
+}
+
 func TestFindCopyGivesUpWhenItIsStopped(t *testing.T) {
 	j, _, dir := open(t)
 	release, err := j.lockCopies(context.Background())
