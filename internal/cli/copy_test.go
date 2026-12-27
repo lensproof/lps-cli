@@ -9,6 +9,8 @@ package cli
 //   - It keeps a record unsealed without being asked, or without saying so.
 //   - It prints the photo key or a copy's name, or puts the label in the copy's file name.
 //   - It writes over a file, or writes something that is not the copy.
+//   - It keeps a wrong photo name, time or path for a copy, such as a path the copy is not at,
+//     or keeps them readable in a sealed records folder.
 
 import (
 	"bytes"
@@ -16,12 +18,14 @@ import (
 	"encoding/base64"
 	hexenc "encoding/hex"
 	"encoding/json"
+	"io/fs"
 	"mime/multipart"
 	"net/textproto"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lensproof/lps-cli/internal/records"
 )
@@ -540,5 +544,102 @@ func TestCopyKeepsAWholeRecordWhenTheAnswerHasAnotherPhotoKey(t *testing.T) {
 				t.Fatal("a copy went out whose record does not open:", err)
 			}
 		}
+	}
+}
+
+// kept is what the store keeps of the copy that lps copy answered with, beside its label.
+func (h *copyHarness) kept(copied map[string]any) records.Details {
+	h.t.Helper()
+	for _, e := range h.entries() {
+		if e.CopyID != copied["copyId"] {
+			continue
+		}
+		if !e.Sealed && e.PlainDetails != nil {
+			return *e.PlainDetails
+		}
+		if e.Sealed && e.Label != nil {
+			if d, err := h.key.OpenDetails(*e.Label); err == nil && d != nil {
+				return *d
+			}
+		}
+	}
+	h.t.Fatalf("no details are kept for copy %v", copied["copyId"])
+	return records.Details{}
+}
+
+func mkdir(t *testing.T, path string) string {
+	t.Helper()
+	if err := os.MkdirAll(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestCopyKeepsThePhotoNameTheTimeAndWhereTheCopyWent(t *testing.T) {
+	for _, form := range [][]string{nil, {"--plain-record"}} {
+		key := photoKey()
+		h := newCopyHarness(t)
+		t.Chdir(h.dir)
+		out, env := mkdir(t, filepath.Join(h.dir, "out")), mkdir(t, filepath.Join(h.dir, "env"))
+		for _, c := range []struct {
+			what, outputDir string
+			args            []string
+			// want is the copy's path, or its folder when it takes the default name.
+			want   string
+			folder bool
+		}{
+			{what: "next to the photo", args: []string{h.photo}, want: h.dir, folder: true},
+			{what: "a photo named from here", args: []string{"cat.jpg"}, want: h.dir, folder: true},
+			{what: "LPS_OUTPUT_DIR", outputDir: "env", args: []string{h.photo}, want: env, folder: true},
+			{what: "-o a folder", args: []string{h.photo, "-o", "out"}, want: out, folder: true},
+			{what: "-o a file", args: []string{h.photo, "-o", filepath.Join(out, "full.jpg")}, want: filepath.Join(out, "full.jpg")},
+			{what: "-o a relative file", args: []string{h.photo, "-o", "out/relative.jpg"}, want: filepath.Join(out, "relative.jpg")},
+		} {
+			trace := copyTrace(key)
+			if form != nil {
+				trace.PhotoID = strings.Repeat("ab", 16)
+			}
+			h.api.replies = []reply{copyReply(t, trace, nil, signedJPEG)}
+			h.vars["LPS_OUTPUT_DIR"] = c.outputDir
+			m := h.expect(exitOK, "", append(append(c.args, "--for", c.what), form...)...)
+			want := c.want
+			if c.folder {
+				want = filepath.Join(want, "2026-12-15_cat-copy-"+m["copyId"].(string)[:8]+".jpg")
+			}
+			d := h.kept(m)
+			if d.PhotoName != "cat.jpg" || d.CopyPath != want || !d.Made.Equal(h.now) || d.Made.Location() != time.UTC {
+				t.Errorf("%v %s: %+v, want %s at %v", form, c.what, d, want, h.now.UTC())
+			}
+			if data, err := os.ReadFile(d.CopyPath); !bytes.Equal(data, signedJPEG) {
+				t.Errorf("%v %s: the copy is not at the path kept for it: %v", form, c.what, err)
+			}
+		}
+	}
+}
+
+func TestASealedRecordsFolderNamesNoPhotoOrPath(t *testing.T) {
+	h := newCopyHarness(t, copyReply(t, copyTrace(photoKey()), nil, signedJPEG))
+	photo := filepath.Join(mkdir(t, filepath.Join(h.dir, "Confidential Sources")), "harbour mole.jpg")
+	if err := os.WriteFile(photo, jpeg, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m := h.expect(exitOK, "", photo, "--for", label)
+	if d := h.kept(m); d.PhotoName != "harbour mole.jpg" {
+		t.Fatalf("nothing was kept, so this test proves nothing: %+v", d)
+	}
+	err := filepath.WalkDir(h.store.Dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		for _, secret := range []string{"harbour mole", "Confidential Sources", h.dir, "2026-12-15"} {
+			if strings.Contains(path+string(data), secret) {
+				t.Errorf("%s holds %q in clear", path, secret)
+			}
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }

@@ -203,12 +203,8 @@ func runCopy(ctx context.Context, c *cmd, args []string) (map[string]any, *failu
 			Message: "The API answered 200, but the answer is not a trace record and a marked photo, so nothing was written.",
 			Hint:    "For an approved organization the copy can be made again without a second charge: " + again}
 	}
-	photoID, copyID, kept, err := keepRecord(store, key, ref, fileDigest, cf.label, answer)
-	if err != nil {
-		j.Outcome(id, true)
-		return nil, fail(exitInternal, "record_write_failed", fmt.Sprintf("The copy was made, but its trace record could not be kept, so the copy was not written: %v.", err)).
-			hint("Fix the records folder, then " + again)
-	}
+	// The record says where the copy goes, so the copy is named before its record is kept.
+	now := c.env.Now()
 	final := pending.final
 	if pending.dir != "" {
 		stem := strings.TrimSuffix(filepath.Base(input), filepath.Ext(input))
@@ -217,9 +213,18 @@ func runCopy(ctx context.Context, c *cmd, args []string) (map[string]any, *failu
 			_, n := utf8.DecodeLastRuneInString(stem)
 			stem = stem[:len(stem)-n]
 		}
-		final = filepath.Join(pending.dir, c.env.Now().Format("2006-01-02")+"_"+stem+"-copy-"+copyID[:8]+"."+got.Ext)
+		final = filepath.Join(pending.dir, now.Format("2006-01-02")+"_"+stem+"-copy-"+answer.copyID[:8]+"."+got.Ext)
 	}
 	pending.final = final
+	// Abs fails only without a working folder, where no relative path could be written either.
+	path, _ := filepath.Abs(final)
+	details := records.Details{PhotoName: filepath.Base(input), CopyPath: path, Made: now.UTC()}
+	photoID, copyID, kept, err := keepRecord(store, key, ref, fileDigest, cf.label, details, answer)
+	if err != nil {
+		j.Outcome(id, true)
+		return nil, fail(exitInternal, "record_write_failed", fmt.Sprintf("The copy was made, but its trace record could not be kept, so the copy was not written: %v.", err)).
+			hint("Fix the records folder, then " + again)
+	}
 	_, starter := intHeader(res.Header, "X-Lens-Starter-Remaining")
 	if err := pending.commit(answer.copied); err != nil {
 		j.Outcome(id, true)
@@ -242,7 +247,7 @@ func runCopy(ctx context.Context, c *cmd, args []string) (map[string]any, *failu
 	fmt.Fprintf(&msg, "%sWrote %s, copy %s of photo %s. Its trace record is in %s.\n", p.mark("✓", p.ok), api.Printable(final), copyID, photoID, api.Printable(filepath.Join(dir, photoID)))
 	switch kept {
 	case "plain":
-		c.say(&msg, result, "The record and the label are kept unsealed, in files only you can read.")
+		c.say(&msg, result, "The record, the label, the photo's file name and the copy's path are kept unsealed, in files only you can read.")
 	case "local":
 		why := "The record is sealed with the organization id \"local\": it traces on this computer. To save it with Lens Proof, run lps records save --org <your organization id>, which seals it for your organization as it saves it."
 		if !answer.hasRecord {
@@ -445,6 +450,7 @@ func (c *cmd) prepareCopyOutput(input, out string) (copyOutput, *failure) {
 
 type copyAnswer struct {
 	trace     records.Trace
+	copyID    string
 	record    *records.Record
 	hasRecord bool
 	copied    []byte
@@ -473,6 +479,10 @@ func readCopyAnswer(res *api.Response) (a copyAnswer, got formats.Format, ok boo
 	if json.Unmarshal(parts["trace"], &a.trace) != nil || !records.IsID(a.trace.PhotoID) || a.trace.Check() != nil {
 		return a, got, false
 	}
+	// Check has decoded both.
+	photoKey, _ := base64.StdEncoding.DecodeString(a.trace.Key)
+	name, _ := hexenc.DecodeString(a.trace.Name)
+	a.copyID = records.CopyID(photoKey, name)
 	if raw, found := parts["record"]; found {
 		a.hasRecord = true
 		var r records.Record
@@ -485,20 +495,17 @@ func readCopyAnswer(res *api.Response) (a copyAnswer, got formats.Format, ok boo
 	return a, got, ok && (got.ID == "jpeg" || got.ID == "png")
 }
 
-func keepRecord(store records.Store, key *records.Key, ref photoRef, digest, label string, a copyAnswer) (photoID, copyID, kept string, err error) {
+func keepRecord(store records.Store, key *records.Key, ref photoRef, digest, label string, details records.Details, a copyAnswer) (photoID, copyID, kept string, err error) {
 	if key == nil {
-		photoKey, errKey := base64.StdEncoding.DecodeString(a.trace.Key)
-		name, errName := hexenc.DecodeString(a.trace.Name)
-		if err := errors.Join(errKey, errName, store.AddPlain(a.trace)); err != nil {
+		if err := store.AddPlain(a.trace); err != nil {
 			return "", "", "", err
 		}
 		// A photo's file that was already there stays, so it has to be of this key.
 		if kept, err := store.PlainPhotoOf(a.trace.PhotoID); err != nil || kept.Key != a.trace.Key {
 			return "", "", "", errors.Join(err, errors.New("the photo is kept under this id with another key"))
 		}
-		copyID = records.CopyID(photoKey, name)
-		err := errors.Join(store.SetIndex(digest, a.trace.PhotoID), store.AddPlainLabel(a.trace.PhotoID, copyID, label, nil))
-		return a.trace.PhotoID, copyID, "plain", err
+		err := errors.Join(store.SetIndex(digest, a.trace.PhotoID), store.AddPlainLabel(a.trace.PhotoID, a.copyID, label, &details))
+		return a.trace.PhotoID, a.copyID, "plain", err
 	}
 	photoKey, err := base64.StdEncoding.DecodeString(a.trace.Key)
 	if err != nil {
@@ -547,6 +554,9 @@ func keepRecord(store records.Store, key *records.Key, ref photoRef, digest, lab
 		return "", "", "", err
 	}
 	sealedLabel, err := key.SealLabel(record.PhotoID, record.CopyID, label)
+	if err == nil {
+		sealedLabel, err = key.SealDetails(sealedLabel, details)
+	}
 	if err != nil {
 		return "", "", "", err
 	}
