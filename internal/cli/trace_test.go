@@ -1284,6 +1284,8 @@ func TestTraceReportIsRefusedBeforeAnythingIsSent(t *testing.T) {
 	}{
 		"a file that is there":               {h.suspect, old, "output_exists", false},
 		"a folder that is not there":         {h.suspect, filepath.Join(h.dir, "no", "result.txt"), "output_unwritable", true},
+		"a folder":                           {h.suspect, h.dir, "output_unwritable", false},
+		"a folder, with --force":             {h.suspect, h.dir, "output_unwritable", true},
 		"the picture":                        {h.suspect, h.suspect, "output_is_input", true},
 		"the picture by a relative path":     {h.suspect, "found.jpg", "output_is_input", true},
 		"a symlink to the picture":           {h.suspect, link, "output_is_input", true},

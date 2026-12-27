@@ -27,7 +27,12 @@ func prepareOutput(input, final, flag string, force bool) (*pendingOutput, *fail
 		return nil, fail(exitRefused, "output_is_input", "The output path is the input file. The CLI never overwrites the file it signs.").
 			hint("Pass a different path with " + flag + ".")
 	}
-	if _, err := os.Lstat(final); err == nil && !force {
+	fi, err := os.Lstat(final)
+	if err == nil && fi.IsDir() {
+		return nil, fail(exitRefused, "output_unwritable", final+" is a folder. Nothing was sent.").
+			hint("Pass the path of a file, with " + flag + ".")
+	}
+	if err == nil && !force {
 		return nil, fail(exitRefused, "output_exists", final+" already exists. Nothing was sent.").
 			hint("Pass a different path with " + flag + ", or add --force to replace it.")
 	}

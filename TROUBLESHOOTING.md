@@ -404,7 +404,7 @@ between is answering. Unset `LPS_API_ORIGIN` to use the default.
 | `no_key_entered` | 2 | `lps login` got no key. Run it again. |
 | `customer_paused` | 4 | API access is not open for your organization. Contact Lens Proof. |
 | `input_unreadable` | 5 | The file is missing, is not a regular file, or you cannot read it. |
-| `output_unwritable` | 5 | The output folder is missing, or you cannot write to it. Nothing was sent. |
+| `output_unwritable` | 5 | The output folder is missing, you cannot write to it, or the output path is itself a folder. Nothing was sent. |
 | `output_is_input` | 5 | The output path is the input file. Pick another path with `-o` or `--report`. |
 | `unreadable_file` | 5 | The file is damaged, incomplete, or built in a way that the API cannot read. Export it again. |
 | `ai_disclosure_required` | 5 | Your API key needs an AI source. Add `--ai-source`. |
