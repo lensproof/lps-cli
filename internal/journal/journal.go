@@ -16,6 +16,7 @@
 package journal
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -39,11 +40,14 @@ const (
 	// PruneAfter is how long an entry is kept after its last use, so a rerun days later
 	// still learns that the file was delivered.
 	PruneAfter = 30 * 24 * time.Hour
+	// lockWait is how long a write waits for the lock that another run holds.
+	lockWait = 10 * time.Second
 )
 
 type Journal struct {
-	dir string
-	now func() time.Time
+	dir  string
+	now  func() time.Time
+	wait time.Duration // for the lock, in place of lockWait. Tests shorten it.
 }
 
 // Lease is the key to send. Reused says it came from an earlier run.
@@ -365,7 +369,7 @@ func (j *Journal) update(id, key string, change func(*entry)) error {
 	e, err := read(path)
 	if err == nil && e.Copy != "" {
 		// Reseal writes the same file. How a send ended is kept even when the lock is not free.
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), cmp.Or(j.wait, lockWait))
 		defer cancel()
 		if unlock, err := j.lockCopies(ctx); err == nil {
 			defer unlock()
