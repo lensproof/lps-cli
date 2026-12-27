@@ -75,7 +75,9 @@ func (e entry) before(other entry) bool {
 	return !e.DeliveredAt.IsZero() // of the same moment, the one that sends nothing
 }
 
-// lockCopies keeps other runs from finding or making a copy's entry until unlock is called.
+// lockCopies keeps other runs from writing an entry until unlock is called. It is the lock for
+// every entry, not only for the copies it is named for. An older lps takes the same file, for
+// copies only.
 func (j *Journal) lockCopies(ctx context.Context) (unlock func(), err error) {
 	f, err := os.OpenFile(filepath.Join(j.dir, "copies.lock"), os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
@@ -99,7 +101,7 @@ func (j *Journal) lockCopies(ctx context.Context) (unlock func(), err error) {
 	}
 }
 
-// FindCopy gives the ID of c's entry, or a new one when it has none. It holds the lock on copies
+// FindCopy gives the ID of c's entry, or a new one when it has none. It holds the journal's lock
 // until the returned unlock is called, which is after AcquireCopy, so that two runs for one copy
 // share a key. unlock is never nil.
 //
@@ -178,7 +180,8 @@ func (j *Journal) FindCopy(ctx context.Context, c Copy, recorded func(copyID str
 	return id, unlock, nil
 }
 
-// AcquireCopy is Acquire for an ID that FindCopy gave.
+// AcquireCopy is Acquire for an ID that FindCopy gave. It takes no lock, as its caller still holds
+// the one from FindCopy.
 func (j *Journal) AcquireCopy(id string, c Copy, newKey bool) (Lease, error) {
 	return j.acquire(id, newKey, c.mark)
 }

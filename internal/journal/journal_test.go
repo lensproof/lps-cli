@@ -194,11 +194,13 @@ func TestNewDirectoryAndEntriesArePrivate(t *testing.T) {
 		t.Errorf("dir mode %v, want 0700", di.Mode().Perm())
 	}
 	entries, _ := os.ReadDir(dir)
-	if len(entries) != 1 {
-		t.Fatalf("want 1 entry, got %d", len(entries))
+	if len(entries) != 2 {
+		t.Fatalf("want the entry and the lock, got %v", entries)
 	}
-	if fi, _ := os.Stat(filepath.Join(dir, entries[0].Name())); fi.Mode().Perm() != 0o600 {
-		t.Errorf("entry mode %v, want 0600", fi.Mode().Perm())
+	for _, e := range entries {
+		if fi, _ := e.Info(); fi.Mode().Perm() != 0o600 {
+			t.Errorf("%s mode %v, want 0600", e.Name(), fi.Mode().Perm())
+		}
 	}
 }
 
@@ -207,8 +209,7 @@ func TestCorruptEntryIsTreatedAsMaybeBilled(t *testing.T) {
 	// the caller must choose --new-key.
 	j, _, dir := open(t)
 	j.Acquire("f", false)
-	entries, _ := os.ReadDir(dir)
-	os.WriteFile(filepath.Join(dir, entries[0].Name()), []byte("{not json"), 0o600)
+	os.WriteFile(filepath.Join(dir, "f.json"), []byte("{not json"), 0o600)
 	var nk *NeedsNewKeyError
 	if _, err := j.Acquire("f", false); !errors.As(err, &nk) {
 		t.Fatalf("err = %v, want NeedsNewKeyError", err)

@@ -237,7 +237,7 @@ func TestSignWritesOutputAndReportsJSON(t *testing.T) {
 	if r.header.Get("Idempotency-Key") == "" || r.header.Get("Idempotency-Key") != m["idempotencyKey"] {
 		t.Fatalf("Idempotency-Key %q vs reported %v", r.header.Get("Idempotency-Key"), m["idempotencyKey"])
 	}
-	if entries, _ := os.ReadDir(h.state); len(entries) != 1 {
+	if entries, _ := filepath.Glob(filepath.Join(h.state, "*.json")); len(entries) != 1 {
 		t.Fatalf("journal has %d entries after a written output, want 1 kept for reruns", len(entries))
 	}
 	leftovers, _ := filepath.Glob(filepath.Join(h.dir, ".lps-*"))
@@ -564,7 +564,7 @@ func TestOutputMustBeTheSignedType(t *testing.T) {
 	if _, err := os.Stat(out); err == nil {
 		t.Fatal("wrote a file that is not the signed type")
 	}
-	if entries, _ := os.ReadDir(h.state); len(entries) != 1 {
+	if entries, _ := filepath.Glob(filepath.Join(h.state, "*.json")); len(entries) != 1 {
 		t.Fatal("journal entry dropped after an unusable answer, so a rerun would bill again")
 	}
 }

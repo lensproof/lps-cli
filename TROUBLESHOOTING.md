@@ -503,7 +503,7 @@ between is answering. Unset `LPS_API_ORIGIN` to use the default.
 | `interrupted` | 6 | You stopped the command before the API answered. The request may still be billed. |
 | `internal_error` | 1 or 6 | Exit 1 is a fault in lps. Exit 6 is a fault in the API, so try again later. |
 | `no_error_body` | 5 or 6 | The answer had no error code, so something other than the Sign API may have sent it. |
-| `journal_error` | 1 | lps could not read or write its Idempotency-Key file. Nothing was sent. Check `LPS_STATE_DIR`. |
+| `journal_error` | 1 | lps could not read, write or lock its Idempotency-Key file. Nothing was sent. If another lps is running, run the command again after it. If not, check `LPS_STATE_DIR`. |
 | `unsupported_request`, `origin_not_allowed`, `method_not_allowed`, `unsupported_media_type`, `type_mismatch`, `invalid_photo_key`, `invalid_regions_header`, `invalid_form`, `invalid_copies` | 5 | lps should not cause these. Check `LPS_API_ORIGIN` and update lps. If it still happens, report it. |
 
 An exit 6 code from `lps sign` or `lps copy` comes with exit 7 when lps knows that the key belongs to

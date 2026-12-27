@@ -177,8 +177,17 @@ func usable(dir string, fi fs.FileInfo) error {
 }
 
 // prune removes entries and approved markers unused for PruneAfter. An unreadable one goes by
-// its file time, so a corrupt file does not stay forever.
+// its file time, so a corrupt file does not stay forever. It holds the lock, so that no run writes
+// an entry between the look at its age and its removal. When the lock is not free, a later run
+// prunes.
 func (j *Journal) prune() {
+	noWait, cancel := context.WithCancel(context.Background())
+	cancel()
+	unlock, err := j.lockCopies(noWait)
+	if err != nil {
+		return
+	}
+	defer unlock()
 	names, _ := filepath.Glob(filepath.Join(j.dir, "*.json"))
 	markers, _ := filepath.Glob(filepath.Join(j.dir, "*.approved"))
 	for _, p := range append(names, markers...) {
@@ -203,8 +212,13 @@ func (j *Journal) prune() {
 }
 
 // Acquire returns the key to send for id and records the send as pending. newKey replaces any
-// entry with a freshly minted key.
+// entry with a freshly minted key. Without the lock it gives no key.
 func (j *Journal) Acquire(id string, newKey bool) (Lease, error) {
+	unlock, err := j.lockSoon()
+	if err != nil {
+		return Lease{}, fmt.Errorf("could not lock the journal: %w", err)
+	}
+	defer unlock()
 	return j.acquire(id, newKey, func(*entry) {})
 }
 
@@ -271,9 +285,10 @@ func (j *Journal) MaybeSent(id string) bool {
 }
 
 // Outcome records how the pending send of key ended. maybeAdmitted is false only when the API
-// answered with a refusal that comes before admission.
+// answered with a refusal that comes before admission. Such a refusal is not recorded without the
+// lock: the entry then stays "maybe sent", which bills nothing.
 func (j *Journal) Outcome(id, key string, maybeAdmitted bool) error {
-	return j.update(id, key, func(e *entry) {
+	return j.update(id, key, maybeAdmitted, func(e *entry) {
 		if maybeAdmitted {
 			e.settle()
 		}
@@ -284,7 +299,7 @@ func (j *Journal) Outcome(id, key string, maybeAdmitted bool) error {
 // Delivered records that the signed file was written to output. starter says the API
 // answered for a starter workspace, which bills every request.
 func (j *Journal) Delivered(id, key, output string, starter bool) error {
-	return j.update(id, key, func(e *entry) {
+	return j.update(id, key, true, func(e *entry) {
 		e.settle()
 		e.DeliveredAt, e.Output, e.Starter = j.now().UTC(), output, starter
 	})
@@ -345,7 +360,7 @@ func (j *Journal) MarkApproved(id string) error {
 
 // DeliveredCopy records that the marked copy copyID was written to output.
 func (j *Journal) DeliveredCopy(id, key, copyID, output string, starter bool) error {
-	return j.update(id, key, func(e *entry) {
+	return j.update(id, key, true, func(e *entry) {
 		e.settle()
 		e.CopyID = copyID
 		e.DeliveredAt, e.Output, e.Starter, e.Once = j.now().UTC(), output, starter, true
@@ -353,29 +368,36 @@ func (j *Journal) DeliveredCopy(id, key, copyID, output string, starter bool) er
 }
 
 func (j *Journal) MarkStarter(id, key string) error {
-	return j.update(id, key, func(e *entry) {
+	return j.update(id, key, true, func(e *entry) {
 		e.settle()
 		e.Starter = true
 	})
 }
 
-// update applies change to id's entry while it still holds key. --new-key and --new-copy in
-// another run replace the entry, and what happened to the old key says nothing about the new one.
-func (j *Journal) update(id, key string, change func(*entry)) error {
+// lockSoon is lockCopies, given up after lockWait.
+func (j *Journal) lockSoon() (unlock func(), err error) {
+	ctx, cancel := context.WithTimeout(context.Background(), cmp.Or(j.wait, lockWait))
+	defer cancel()
+	return j.lockCopies(ctx)
+}
+
+// update applies change to id's entry under the lock, while the entry still holds key. --new-key
+// and --new-copy in another run replace the entry, and what happened to the old key says nothing
+// about the new one. When the lock is not free in time, keep says to write the change all the
+// same, so that the end of a send is not lost. That is for a change that says the key may have
+// been billed: written over another run's change, the entry still says so.
+func (j *Journal) update(id, key string, keep bool, change func(*entry)) error {
 	path, err := j.path(id)
 	if err != nil {
 		return err
 	}
-	e, err := read(path)
-	if err == nil && e.Copy != "" {
-		// Reseal writes the same file. How a send ended is kept even when the lock is not free.
-		ctx, cancel := context.WithTimeout(context.Background(), cmp.Or(j.wait, lockWait))
-		defer cancel()
-		if unlock, err := j.lockCopies(ctx); err == nil {
-			defer unlock()
-		}
-		e, err = read(path)
+	unlock, err := j.lockSoon()
+	if err == nil {
+		defer unlock()
+	} else if !keep {
+		return err
 	}
+	e, err := read(path)
 	if err != nil || e.Key != key {
 		return err
 	}

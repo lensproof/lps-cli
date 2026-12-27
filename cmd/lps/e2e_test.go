@@ -170,7 +170,7 @@ func interruptRun(t *testing.T, sig os.Signal) {
 	if e, _ := result["error"].(map[string]any); e["code"] != "interrupted" {
 		t.Fatalf("result = %v", result)
 	}
-	if entries, _ := os.ReadDir(state); len(entries) != 1 {
+	if entries, _ := filepath.Glob(filepath.Join(state, "*.json")); len(entries) != 1 {
 		t.Fatalf("journal entries = %d, want 1 kept for the rerun", len(entries))
 	}
 	leftovers, _ := filepath.Glob(filepath.Join(dir, ".lps-*"))
@@ -267,7 +267,7 @@ func TestInterruptMidDownloadLeavesNoFile(t *testing.T) {
 	if leftovers, _ := filepath.Glob(filepath.Join(dir, ".lps-*")); len(leftovers) != 0 {
 		t.Fatalf("interrupted download left temp files: %v", leftovers)
 	}
-	if entries, _ := os.ReadDir(state); len(entries) != 1 {
+	if entries, _ := filepath.Glob(filepath.Join(state, "*.json")); len(entries) != 1 {
 		t.Fatalf("journal entries = %d, want 1 kept for the rerun", len(entries))
 	}
 }

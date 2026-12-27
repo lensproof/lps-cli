@@ -37,8 +37,8 @@
   ID (never the secret), saying usage answered "approved" and when. It lets a batch skip
   repeated usage calls and counts for 24 hours.
 - Entries and markers, readable or not, are removed by the first `lps sign` or `lps copy` that runs
-  more than 30 days after their last use. Nothing removes them when lps does not run, and
-  `lps records delete` does not touch them.
+  more than 30 days after their last use while no other run is writing an entry. Nothing removes
+  them when lps does not run, and `lps records delete` does not touch them.
 - Trace records of the marked copies, until you delete them, in the lps folder of your user data
   folder (`LPS_RECORDS_DIR` overrides it). A record holds a small picture of the photo, its
   fingerprint, and the secret key and name that trace its copies. Beside each record are who the
