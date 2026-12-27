@@ -528,21 +528,41 @@ func readCopyAnswer(res *api.Response) (a copyAnswer, got formats.Format, ok boo
 	return a, got, ok && (got.ID == "jpeg" || got.ID == "png")
 }
 
+// keepRecord keeps the record of a copy that lps copy made, the file it was made from, and who
+// it is for with its details.
 func keepRecord(store records.Store, key *records.Key, ref photoRef, digest, label string, details records.Details, a copyAnswer) (photoID, copyID, kept string, err error) {
+	photoID, kept, err = keepTrace(store, key, ref, a)
+	if err != nil {
+		return "", "", "", err
+	}
+	return photoID, a.copyID, kept, errors.Join(store.SetIndex(digest, photoID), keepLabel(store, key, photoID, a.copyID, label, &details))
+}
+
+// keepTrace keeps one trace record, sealed to key or unsealed without one, and reads it back.
+// lps copy and lps records import both keep a record only through it.
+func keepTrace(store records.Store, key *records.Key, ref photoRef, a copyAnswer) (photoID, kept string, err error) {
 	if key == nil {
+		// A photo's file that is there stays, so it has to be of this key: before a copy is
+		// written beside it, and once it has been.
+		otherKey := errors.New("the photo is kept under this id with another key")
+		if there, err := store.PlainPhotoOf(a.trace.PhotoID); err == nil && there.Key != a.trace.Key {
+			return "", "", otherKey
+		}
 		if err := store.AddPlain(a.trace); err != nil {
-			return "", "", "", err
+			return "", "", err
 		}
-		// A photo's file that was already there stays, so it has to be of this key.
-		if kept, err := store.PlainPhotoOf(a.trace.PhotoID); err != nil || kept.Key != a.trace.Key {
-			return "", "", "", errors.Join(err, errors.New("the photo is kept under this id with another key"))
+		there, err := store.PlainPhotoOf(a.trace.PhotoID)
+		if err == nil && there.Key != a.trace.Key {
+			err = otherKey
 		}
-		err := errors.Join(store.SetIndex(digest, a.trace.PhotoID), store.AddPlainLabel(a.trace.PhotoID, a.copyID, label, &details))
-		return a.trace.PhotoID, a.copyID, "plain", err
+		if err != nil {
+			return "", "", err
+		}
+		return a.trace.PhotoID, "plain", nil
 	}
 	photoKey, err := base64.StdEncoding.DecodeString(a.trace.Key)
 	if err != nil {
-		return "", "", "", err
+		return "", "", err
 	}
 	// Only a photo of this same key lends its organization. For any other, this copy is a first
 	// one, and its record has to carry the photo's half.
@@ -550,10 +570,12 @@ func keepRecord(store records.Store, key *records.Key, ref photoRef, digest, lab
 	for _, id := range ref.ids {
 		entries, err := store.Photo(id)
 		if err != nil {
-			return "", "", "", err
+			return "", "", err
 		}
-		if len(entries) > 0 && entries[0].Sealed && records.PhotoID(photoKey, entries[0].Photo.OrgID) == id {
-			org = entries[0].Photo.OrgID
+		// A plain record can lie under the same id, so the sealed one is looked for.
+		i := slices.IndexFunc(entries, func(e records.Entry) bool { return e.Sealed })
+		if i >= 0 && records.PhotoID(photoKey, entries[i].Photo.OrgID) == id {
+			org = entries[i].Photo.OrgID
 			break
 		}
 	}
@@ -573,27 +595,36 @@ func keepRecord(store records.Store, key *records.Key, ref photoRef, digest, lab
 			org = localOrg
 		}
 		if record, err = key.Seal(org, a.trace, !have); err != nil {
-			return "", "", "", err
+			return "", "", err
 		}
 		if org == localOrg {
 			kept = "local"
 		}
 	}
 	if err := store.Add(record); err != nil {
-		return "", "", "", err
+		return "", "", err
 	}
 	// A photo's record that was already there stays, so read back what the copy will rely on.
 	if err := readBack(store, key, record, a.trace); err != nil {
-		return "", "", "", err
+		return "", "", err
 	}
-	sealedLabel, err := key.SealLabel(record.PhotoID, record.CopyID, label)
-	if err == nil {
-		sealedLabel, err = key.SealDetails(sealedLabel, details)
+	return record.PhotoID, kept, nil
+}
+
+// keepLabel keeps who a copy is for, and its details when there are any, sealed to key or
+// unsealed without one. A label that is there stays.
+func keepLabel(store records.Store, key *records.Key, photoID, copyID, label string, details *records.Details) error {
+	if key == nil {
+		return store.AddPlainLabel(photoID, copyID, label, details)
+	}
+	sealed, err := key.SealLabel(photoID, copyID, label)
+	if err == nil && details != nil {
+		sealed, err = key.SealDetails(sealed, *details)
 	}
 	if err != nil {
-		return "", "", "", err
+		return err
 	}
-	return record.PhotoID, record.CopyID, kept, errors.Join(store.SetIndex(digest, record.PhotoID), store.AddLabel(sealedLabel))
+	return store.AddLabel(sealed)
 }
 
 func readBack(store records.Store, key *records.Key, record records.Record, trace records.Trace) error {
