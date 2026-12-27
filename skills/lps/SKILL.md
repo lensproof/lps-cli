@@ -32,7 +32,8 @@ the exit code and `error.code`, never on `error.message`.
 - `lps records import <file>... --json` reads record files into the records folder, so that
   `lps trace` can use copies made in the Sign console or on another computer. A file is a trace
   record or an export from `lps records export`. Offline and not billed. It reports `copiesKept`,
-  `alreadyHere`, `labelsKept`, `copies` and `skipped`, and exits 5 when anything was skipped.
+  `alreadyHere`, `labelsKept`, `copies` and `skipped`, and exits 5 when anything was skipped. That
+  includes a `record_write_failed` from this command, which is not billed.
   `--for <label>` names who the copies of trace records are for. Pass the paths, and do not open
   the files: a trace record is a secret. It needs a records key, as `lps copy` does.
 - `lps records list --json` lists the copies made on this computer. Offline, unless you add
