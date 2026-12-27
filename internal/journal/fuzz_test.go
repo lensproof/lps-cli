@@ -2,6 +2,7 @@ package journal
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -66,7 +67,7 @@ func FuzzAcquireOverEntry(f *testing.F) {
 			t.Fatal(err)
 		}
 		prior, readErr := read(path)
-		lease, err := j.Acquire(id, false)
+		lease, err := j.Acquire(context.Background(), id, false)
 		var need *NeedsNewKeyError
 		switch {
 		case errors.Is(readErr, errCorrupt):

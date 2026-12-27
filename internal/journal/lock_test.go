@@ -50,8 +50,8 @@ func blocked(t *testing.T, run func() error) <-chan error {
 
 func TestEveryWriteOfASignedFileWaitsForTheLock(t *testing.T) {
 	for name, change := range map[string]func(j *Journal, key string) error{
-		"Acquire":           func(j *Journal, key string) error { _, err := j.Acquire("f", false); return err },
-		"Acquire new key":   func(j *Journal, key string) error { _, err := j.Acquire("f", true); return err },
+		"Acquire":           func(j *Journal, key string) error { _, err := j.Acquire(context.Background(), "f", false); return err },
+		"Acquire new key":   func(j *Journal, key string) error { _, err := j.Acquire(context.Background(), "f", true); return err },
 		"Outcome refused":   func(j *Journal, key string) error { return j.Outcome("f", key, false) },
 		"Outcome ambiguous": func(j *Journal, key string) error { return j.Outcome("f", key, true) },
 		"Delivered":         func(j *Journal, key string) error { return j.Delivered("f", key, "/out.jpg", false) },
@@ -61,7 +61,7 @@ func TestEveryWriteOfASignedFileWaitsForTheLock(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			j, _, dir := open(t)
-			first, err := j.Acquire("f", false)
+			first, err := j.Acquire(context.Background(), "f", false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -87,7 +87,7 @@ func TestEveryWriteOfASignedFileWaitsForTheLock(t *testing.T) {
 func TestAWriteBuildsOnWhatWasWrittenWhileItWaited(t *testing.T) {
 	t.Run("a refusal keeps the send that started", func(t *testing.T) {
 		j, _, dir := open(t)
-		first, err := j.Acquire("f", false)
+		first, err := j.Acquire(context.Background(), "f", false)
 		if err != nil { // run A
 			t.Fatal(err)
 		}
@@ -101,7 +101,7 @@ func TestAWriteBuildsOnWhatWasWrittenWhileItWaited(t *testing.T) {
 		if err := <-done; err != nil {
 			t.Fatal(err)
 		}
-		if next, err := j.Acquire("f", false); err != nil || !next.Exposed {
+		if next, err := j.Acquire(context.Background(), "f", false); err != nil || !next.Exposed {
 			t.Fatalf("run B's send was forgotten: %+v %v", next, err)
 		}
 	})
@@ -109,7 +109,7 @@ func TestAWriteBuildsOnWhatWasWrittenWhileItWaited(t *testing.T) {
 		j, _, dir := open(t)
 		release := hold(t, dir)
 		defer release()
-		done := blocked(t, func() error { _, err := j.Acquire("f", false); return err })
+		done := blocked(t, func() error { _, err := j.Acquire(context.Background(), "f", false); return err })
 		billed := entry{Key: NewKey(), ExposedAt: t0, DeliveredAt: t0, Starter: true, TouchedAt: t0}
 		if err := write(filepath.Join(dir, "f.json"), billed, false); err != nil {
 			t.Fatal(err)
@@ -127,7 +127,7 @@ func TestARefusalBesideANewSendKeepsTheSend(t *testing.T) {
 	j, _, _ := open(t)
 	for i := range 15 {
 		id := fmt.Sprint("f", i)
-		first, err := j.Acquire(id, false) // run A
+		first, err := j.Acquire(context.Background(), id, false) // run A
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -138,12 +138,12 @@ func TestARefusalBesideANewSendKeepsTheSend(t *testing.T) {
 			}
 		})
 		wg.Go(func() { // run B starts
-			if _, err := j.Acquire(id, false); err != nil {
+			if _, err := j.Acquire(context.Background(), id, false); err != nil {
 				t.Error(err)
 			}
 		})
 		wg.Wait()
-		if next, err := j.Acquire(id, false); err != nil || !next.Exposed {
+		if next, err := j.Acquire(context.Background(), id, false); err != nil || !next.Exposed {
 			t.Fatalf("round %d: run B's send was forgotten: %+v %v", i, next, err)
 		}
 	}
@@ -152,12 +152,12 @@ func TestARefusalBesideANewSendKeepsTheSend(t *testing.T) {
 func TestNothingIsSentWhileTheLockIsNotFree(t *testing.T) {
 	j, _, dir := open(t)
 	j.wait = 50 * time.Millisecond
-	if _, err := j.Acquire("f", false); err != nil {
+	if _, err := j.Acquire(context.Background(), "f", false); err != nil {
 		t.Fatal(err)
 	}
 	defer hold(t, dir)()
 	for _, id := range []string{"f", "new-file"} {
-		if lease, err := j.Acquire(id, false); !errors.Is(err, context.DeadlineExceeded) {
+		if lease, err := j.Acquire(context.Background(), id, false); !errors.Is(err, context.DeadlineExceeded) {
 			t.Errorf("%s: %+v %v, want no key", id, lease, err)
 		}
 	}
@@ -193,7 +193,7 @@ func TestAnEndOfASendWhileTheLockIsNotFree(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			j, c, dir := open(t)
 			j.wait = 50 * time.Millisecond
-			first, err := j.Acquire("f", false)
+			first, err := j.Acquire(context.Background(), "f", false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -204,7 +204,7 @@ func TestAnEndOfASendWhileTheLockIsNotFree(t *testing.T) {
 			}
 			release()
 			c.now = c.now.Add(23 * time.Hour)
-			if lease, err := j.Acquire("f", false); !tc.next(lease, err) {
+			if lease, err := j.Acquire(context.Background(), "f", false); !tc.next(lease, err) {
 				t.Fatalf("not recorded: %+v %v", lease, err)
 			}
 		})
@@ -212,7 +212,7 @@ func TestAnEndOfASendWhileTheLockIsNotFree(t *testing.T) {
 	t.Run("refused", func(t *testing.T) {
 		j, _, dir := open(t)
 		j.wait = 50 * time.Millisecond
-		first, err := j.Acquire("f", false)
+		first, err := j.Acquire(context.Background(), "f", false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -232,7 +232,7 @@ func TestAnEndOfASendWhileTheLockIsNotFree(t *testing.T) {
 func refusedLongAgo(t *testing.T) (*Journal, *clock, string) {
 	t.Helper()
 	j, c, dir := open(t)
-	first, err := j.Acquire("f", false)
+	first, err := j.Acquire(context.Background(), "f", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -255,7 +255,7 @@ func TestOpenKeepsAnEntryThatAnotherRunHasJustWritten(t *testing.T) {
 		once.Do(func() {
 			go func() {
 				defer close(ran)
-				lease, leaseErr = j.Acquire("f", false)
+				lease, leaseErr = j.Acquire(context.Background(), "f", false)
 			}()
 			select {
 			case <-ran:
@@ -270,7 +270,7 @@ func TestOpenKeepsAnEntryThatAnotherRunHasJustWritten(t *testing.T) {
 	if leaseErr != nil {
 		t.Fatal(leaseErr)
 	}
-	if next, err := j.Acquire("f", false); err != nil || next.Key != lease.Key || !next.Exposed {
+	if next, err := j.Acquire(context.Background(), "f", false); err != nil || next.Key != lease.Key || !next.Exposed {
 		t.Fatalf("the send in flight was forgotten: it has key %s, the next run got %+v %v", lease.Key, next, err)
 	}
 }

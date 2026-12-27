@@ -184,7 +184,7 @@ func TestAPhotoKeyGivenFindsAnEntryOfAnEarlierVersion(t *testing.T) {
 	danaFrom := dana
 	danaFrom.Open, danaFrom.Bare = "open-dana-from", dana.Open
 	j, _, _ := open(t)
-	if _, err := j.Acquire(dana.Open, false); err != nil {
+	if _, err := j.Acquire(context.Background(), dana.Open, false); err != nil {
 		t.Fatal(err)
 	}
 	var nk *NeedsNewKeyError
@@ -329,7 +329,7 @@ func TestResealMovesOnlyTheEntriesOfTheOldKey(t *testing.T) {
 		}
 		keys[c.Open] = lease.Key
 	}
-	signed, err := j.Acquire("a-signed-file", false)
+	signed, err := j.Acquire(context.Background(), "a-signed-file", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -343,7 +343,7 @@ func TestResealMovesOnlyTheEntriesOfTheOldKey(t *testing.T) {
 			t.Errorf("%s: %+v %v, want key %s", c.Open, lease, err, keys[c.Open])
 		}
 	}
-	if again, err := j.Acquire("a-signed-file", false); err != nil || again.Key != signed.Key {
+	if again, err := j.Acquire(context.Background(), "a-signed-file", false); err != nil || again.Key != signed.Key {
 		t.Errorf("a signed file's entry changed: %v", err)
 	}
 }
@@ -378,7 +378,7 @@ func TestAnEntryOfAnEarlierVersionKeepsItsKey(t *testing.T) {
 	}
 	t.Run("and gets a name that says nothing", func(t *testing.T) {
 		j, _, dir := open(t)
-		old, err := j.Acquire(dana.Open, false)
+		old, err := j.Acquire(context.Background(), dana.Open, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -391,7 +391,7 @@ func TestAnEntryOfAnEarlierVersionKeepsItsKey(t *testing.T) {
 	})
 	t.Run("and is still known after it was refused", func(t *testing.T) {
 		j, _, _ := open(t)
-		old, err := j.Acquire(dana.Open, false)
+		old, err := j.Acquire(context.Background(), dana.Open, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -407,7 +407,7 @@ func TestAnEntryOfAnEarlierVersionKeepsItsKey(t *testing.T) {
 	})
 	t.Run("when a run was killed between the two names", func(t *testing.T) {
 		j, _, dir := open(t)
-		old, err := j.Acquire(dana.Open, false)
+		old, err := j.Acquire(context.Background(), dana.Open, false)
 		if err != nil {
 			t.Fatal(err)
 		}

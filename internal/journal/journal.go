@@ -212,13 +212,17 @@ func (j *Journal) prune() {
 }
 
 // Acquire returns the key to send for id and records the send as pending. newKey replaces any
-// entry with a freshly minted key. Without the lock it gives no key.
-func (j *Journal) Acquire(id string, newKey bool) (Lease, error) {
-	unlock, err := j.lockSoon()
+// entry with a freshly minted key. Without the lock it gives no key, and when ctx has ended it
+// records nothing, since the send would not happen.
+func (j *Journal) Acquire(ctx context.Context, id string, newKey bool) (Lease, error) {
+	unlock, err := j.lockSoon(ctx)
 	if err != nil {
 		return Lease{}, fmt.Errorf("could not lock the journal: %w", err)
 	}
 	defer unlock()
+	if err := ctx.Err(); err != nil {
+		return Lease{}, err
+	}
 	return j.acquire(id, newKey, func(*entry) {})
 }
 
@@ -375,8 +379,8 @@ func (j *Journal) MarkStarter(id, key string) error {
 }
 
 // lockSoon is lockCopies, given up after lockWait.
-func (j *Journal) lockSoon() (unlock func(), err error) {
-	ctx, cancel := context.WithTimeout(context.Background(), cmp.Or(j.wait, lockWait))
+func (j *Journal) lockSoon(ctx context.Context) (unlock func(), err error) {
+	ctx, cancel := context.WithTimeout(ctx, cmp.Or(j.wait, lockWait))
 	defer cancel()
 	return j.lockCopies(ctx)
 }
@@ -391,7 +395,7 @@ func (j *Journal) update(id, key string, keep bool, change func(*entry)) error {
 	if err != nil {
 		return err
 	}
-	unlock, err := j.lockSoon()
+	unlock, err := j.lockSoon(context.Background())
 	if err == nil {
 		defer unlock()
 	} else if !keep {

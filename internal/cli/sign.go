@@ -114,11 +114,13 @@ func runSign(ctx context.Context, c *cmd, args []string) (map[string]any, *failu
 		if j, err = c.journal(ctx); err != nil {
 			return nil, noJournal(ctx, err, "Set "+stateEnv+" to a folder this user can write. For an approved organization, --idempotency-key with a UUID you keep and reuse on reruns also works; a starter workspace refuses it.")
 		}
-		lease, err := j.Acquire(id, newKey)
+		lease, err := j.Acquire(ctx, id, newKey)
 		var nk *journal.NeedsNewKeyError
 		switch {
 		case errors.As(err, &nk):
 			return nil, needsNewKey(nk)
+		case err != nil && ctx.Err() != nil:
+			return nil, noJournal(ctx, err, "")
 		case err != nil:
 			return nil, fail(exitInternal, "journal_error", fmt.Sprintf("%v. Nothing was sent.", err))
 		}

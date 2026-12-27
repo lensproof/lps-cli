@@ -34,7 +34,7 @@ func oldFolder(t *testing.T, c *clock) (*Journal, string) {
 
 func acquire(t *testing.T, j *Journal, id string) Lease {
 	t.Helper()
-	l, err := j.Acquire(id, false)
+	l, err := j.Acquire(context.Background(), id, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,10 +63,10 @@ func TestTakeOverKeepsEveryKey(t *testing.T) {
 		t.Errorf("a lost answer: %+v, want key %s", l, lost.Key)
 	}
 	var nk *NeedsNewKeyError
-	if _, err := j.Acquire("done", false); !errors.As(err, &nk) || nk.Key != done.Key || nk.Output != "/out.jpg" {
+	if _, err := j.Acquire(context.Background(), "done", false); !errors.As(err, &nk) || nk.Key != done.Key || nk.Output != "/out.jpg" {
 		t.Errorf("a delivered copy: %v", err)
 	}
-	if _, err := j.Acquire("bad", false); !errors.As(err, &nk) || !nk.Corrupt {
+	if _, err := j.Acquire(context.Background(), "bad", false); !errors.As(err, &nk) || !nk.Corrupt {
 		t.Errorf("a damaged entry: %v", err)
 	}
 	if !j.Approved("workspace") {
@@ -139,7 +139,7 @@ func TestTakeOverKeepsTheEntryThatMayBeBilled(t *testing.T) {
 				there, here = fill(old, tc.there), fill(j, tc.here)
 			}
 			takeOver(t, j, was)
-			l, err := j.Acquire("f", false)
+			l, err := j.Acquire(context.Background(), "f", false)
 			var nk *NeedsNewKeyError
 			if errors.As(err, &nk) {
 				l.Key = nk.Key
@@ -193,7 +193,7 @@ func TestAnEntryWrittenDuringTheMoveIsKept(t *testing.T) {
 		var wg sync.WaitGroup
 		wg.Go(func() {
 			for range 6 {
-				if l, err := old.Acquire("d", true); err == nil {
+				if l, err := old.Acquire(context.Background(), "d", true); err == nil {
 					last = l.Key
 				}
 			}

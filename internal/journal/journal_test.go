@@ -16,6 +16,7 @@ package journal
 //   - A delivered starter file is signed again without the caller asking.
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -86,7 +87,7 @@ func TestTransitions(t *testing.T) {
 				}
 				switch s.do {
 				case "acquire", "acquireNew":
-					lease, err := j.Acquire("file1", s.do == "acquireNew")
+					lease, err := j.Acquire(context.Background(), "file1", s.do == "acquireNew")
 					var nk *NeedsNewKeyError
 					got := "mint"
 					switch {
@@ -134,10 +135,10 @@ func TestTransitions(t *testing.T) {
 
 func TestNeedsNewKeySaysWhatHappened(t *testing.T) {
 	j, c, _ := open(t)
-	lease, _ := j.Acquire("f", false)
+	lease, _ := j.Acquire(context.Background(), "f", false)
 	j.Delivered("f", lease.Key, "/tmp/out.jpg", false)
 	c.now = c.now.Add(25 * time.Hour)
-	_, err := j.Acquire("f", false)
+	_, err := j.Acquire(context.Background(), "f", false)
 	var nk *NeedsNewKeyError
 	if !errors.As(err, &nk) || !nk.Delivered || nk.Output != "/tmp/out.jpg" || !nk.FirstSentAt.Equal(t0) {
 		t.Fatalf("err = %#v", err)
@@ -159,7 +160,7 @@ func TestConcurrentAcquireSharesOneKey(t *testing.T) {
 					t.Error(err)
 					return
 				}
-				lease, err := j.Acquire("same", false)
+				lease, err := j.Acquire(context.Background(), "same", false)
 				if err != nil {
 					t.Error(err)
 					return
@@ -189,7 +190,7 @@ func TestDoesNotLoosenAnExistingDirectory(t *testing.T) {
 
 func TestNewDirectoryAndEntriesArePrivate(t *testing.T) {
 	j, _, dir := open(t)
-	j.Acquire("f", false)
+	j.Acquire(context.Background(), "f", false)
 	if di, _ := os.Stat(dir); di.Mode().Perm() != 0o700 {
 		t.Errorf("dir mode %v, want 0700", di.Mode().Perm())
 	}
@@ -208,20 +209,20 @@ func TestCorruptEntryIsTreatedAsMaybeBilled(t *testing.T) {
 	// A corrupt entry may hide a key that was billed. Minting silently could bill twice, so
 	// the caller must choose --new-key.
 	j, _, dir := open(t)
-	j.Acquire("f", false)
+	j.Acquire(context.Background(), "f", false)
 	os.WriteFile(filepath.Join(dir, "f.json"), []byte("{not json"), 0o600)
 	var nk *NeedsNewKeyError
-	if _, err := j.Acquire("f", false); !errors.As(err, &nk) {
+	if _, err := j.Acquire(context.Background(), "f", false); !errors.As(err, &nk) {
 		t.Fatalf("err = %v, want NeedsNewKeyError", err)
 	}
-	if _, err := j.Acquire("f", true); err != nil {
+	if _, err := j.Acquire(context.Background(), "f", true); err != nil {
 		t.Fatalf("--new-key over a corrupt entry: %v", err)
 	}
 }
 
 func TestRejectsIDThatEscapesDir(t *testing.T) {
 	j, _, _ := open(t)
-	if _, err := j.Acquire("../x", false); err == nil {
+	if _, err := j.Acquire(context.Background(), "../x", false); err == nil {
 		t.Fatal("id with a path separator accepted")
 	}
 }
