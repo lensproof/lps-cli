@@ -94,6 +94,8 @@ run_tlc() {
       -config "$cfg" "$spec" >"$log" 2>&1)
   local rc=$?
   set -e
+  # Only the log is read after a run. The state files can reach hundreds of megabytes each.
+  rm -rf "$work/states"
   echo "$log"
   return $rc
 }
