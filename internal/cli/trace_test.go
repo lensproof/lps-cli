@@ -405,26 +405,41 @@ func TestTraceNamesTheCopyThatMatched(t *testing.T) {
 	h.noSecrets(dana)
 }
 
+// A label that is here and was not read says so: the copy is for someone, and this answer alone
+// would read as if nobody had been named.
 func TestTraceShowsTheNameWhenThereIsNoLabelHere(t *testing.T) {
 	stranger, _ := records.NewKey()
-	for what, keep := range map[string]func(h *traceHarness, s shot) string{
-		"no label": func(h *traceHarness, s shot) string { name, _ := h.sealed(s, "local", ""); return name },
-		"a label sealed to another key": func(h *traceHarness, s shot) string {
+	for what, c := range map[string]struct {
+		told string // what a person is told of a label that is here, "" when there is none
+		keep func(h *traceHarness, s shot) string
+	}{
+		"no label": {"", func(h *traceHarness, s shot) string { name, _ := h.sealed(s, "local", ""); return name }},
+		"a label sealed to another key, as a stopped rotation leaves it": {"lps records rotate", func(h *traceHarness, s shot) string {
 			name, r := h.sealed(s, "local", "")
 			l, _ := stranger.SealLabel(r.PhotoID, r.CopyID, label)
 			h.store.AddLabel(l)
 			return name
-		},
+		}},
+		"a sealed label and no records key": {"LPS_RECORDS_KEY", func(h *traceHarness, s shot) string {
+			name, trace := h.plain(s, "local", "")
+			h.keepSealed(h.key, trace, "local", label)
+			delete(h.vars, "LPS_RECORDS_KEY")
+			return name
+		}},
 	} {
 		h := newTraceHarness(t)
 		a := newShot(1, toward(0.9))
-		name := keep(h, a)
+		name := c.keep(h, a)
 		h.tr.shows, h.tr.matched = a.picture, name
-		if m := h.expect(exitOK, "", h.suspect); m["label"] != nil || m["name"] != name {
+		m := h.expect(exitOK, "", h.suspect)
+		if m["label"] != nil || m["name"] != name || (m["labelNotOpened"] == true) != (c.told != "") {
 			t.Errorf("%s: %v", what, m)
 		}
 		if code := h.run("trace", h.suspect); code != exitOK || !strings.Contains(h.stdout.String(), name) {
 			t.Errorf("%s: the copy cannot be told apart: %d %s", what, code, h.stdout.String())
+		}
+		if said := h.stderr.String(); strings.Contains(said, "label") != (c.told != "") || !strings.Contains(said, c.told) {
+			t.Errorf("%s: stderr %s", what, said)
 		}
 	}
 }

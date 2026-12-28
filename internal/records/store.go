@@ -555,7 +555,7 @@ func read(path string, v any, belongs func() bool) error {
 		return err
 	}
 	if json.Unmarshal(data, v) != nil || !belongs() {
-		return fmt.Errorf("%s is damaged or does not belong there", path)
+		return fmt.Errorf("%s: %w", path, ErrDamaged)
 	}
 	return nil
 }

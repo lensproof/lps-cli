@@ -820,6 +820,7 @@ func (c *cmd) traceResult(input string, picture []byte, key *records.Key, kept *
 	fmt.Fprintf(&report, "Lens Proof Sign trace result\nReport made %s\n\n", c.env.Now().UTC().Format("2006-01-02 15:04 UTC"))
 	both := io.MultiWriter(&out, &report)
 	var why reason
+	unread := "" // of a label that is here and was not read
 	if found.copy == nil {
 		fmt.Fprintf(both, "%s: no marked copy was found in this picture.\n", said.headline)
 		why = found.reason()
@@ -847,6 +848,13 @@ func (c *cmd) traceResult(input string, picture []byte, key *records.Key, kept *
 			fmt.Fprintf(both, "For: %s\n", api.Printable(label))
 		} else {
 			fmt.Fprintf(&out, "Name: %s\n", found.copy.name)
+			if len(kept.labelled[e.CopyID]) > 0 {
+				result["labelNotOpened"] = true
+				unread = "This copy has a label here that does not open with this records key. If lps records rotate was stopped, run it again until it exits 0.\n"
+				if key == nil {
+					unread = fmt.Sprintf("This copy has a label here that is sealed. Reading it needs your records key: pass --key-file or set %s.\n", recordsKeyEnv)
+				}
+			}
 		}
 		if details != nil {
 			// Only whether a file is there: the signed copy is never opened.
@@ -869,7 +877,10 @@ func (c *cmd) traceResult(input string, picture []byte, key *records.Key, kept *
 		}
 	}
 	checked := fmt.Sprintf("Copies checked: %d.\n", found.checked)
-	var missed []string // what was not compared
+	var missed []string // what was not compared or not read
+	if unread != "" {
+		missed = append(missed, unread)
+	}
 	if n := found.uncompared; n > 0 && found.verdict != verdictMatched {
 		result["photosNotCompared"] = n
 		line := "1 more photo looked like the picture and was not compared."

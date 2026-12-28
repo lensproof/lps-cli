@@ -179,8 +179,11 @@ func recordsDir(goos string, getenv func(string) string) (string, error) {
 }
 
 func storeFailure(err error) *failure {
-	return fail(exitRefused, "records_folder_unusable", fmt.Sprintf("The records folder cannot be used: %v.", err)).
-		hint("Set " + recordsDirEnv + " to an absolute path of a folder you can write to.")
+	way := "Set " + recordsDirEnv + " to an absolute path of a folder you can write to."
+	if errors.Is(err, records.ErrDamaged) {
+		way = "Put back your backup of that file, or of its folder. If you have none, move the whole folder that it is in out of the records folder, keep it, and import an export or the trace records with lps records import. What is not brought back, lps does not know: it can bill a copy again that you have."
+	}
+	return fail(exitRefused, "records_folder_unusable", fmt.Sprintf("The records folder cannot be used: %v.", err)).hint(way)
 }
 
 // lockStore takes a lock on the whole records folder with take, and says that it waits. When

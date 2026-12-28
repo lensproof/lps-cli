@@ -220,6 +220,8 @@ func runCopy(ctx context.Context, c *cmd, args []string) (map[string]any, *failu
 		}
 		if cf.newCopy && f.exit == exitTryLater && f.exposed {
 			f.Hint = "Run the same command again without --new-copy. It then uses the Idempotency-Key that lps saved; with --new-copy it would be a new, billed copy."
+		} else if cf.newCopy && f.exposed && f.exit != exitNeedsNewKey {
+			f.Hint = strings.TrimSpace(f.Hint + " An earlier attempt of this run may have been billed. Run the same command again without --new-copy. It then uses the Idempotency-Key that lps saved.")
 		}
 		if f.Code == "photo_not_markable" {
 			f.Hint = "Try once more: each copy gets a new mark. A starter workspace needs --new-copy for that."
@@ -323,7 +325,7 @@ func findPhotoKey(store records.Store, key *records.Key, digest, from string) (r
 	if err != nil {
 		return ref, "", storeFailure(err)
 	}
-	ref.ids = indexed
+	ref.ids = slices.Clone(indexed)
 	// The key is sent with the photo, so every record kept for this file has to give the same one.
 	first := ""
 	for _, id := range indexed {
@@ -393,7 +395,34 @@ func findPhotoKey(store records.Store, key *records.Key, digest, from string) (r
 	ref.all = append(ref.all, ref.ids...)
 	slices.Sort(ref.all)
 	ref.all = slices.Compact(ref.all)
-	return ref, given, checkKept(store, key, ref)
+	if f := checkKept(store, key, ref); f != nil || key == nil || sealedTo(store, key, indexed, false) || sealedTo(store, key, ref.all, true) {
+		return ref, given, f
+	}
+	// Without a record of this photo that this key opens, or one that names the organization, the new record can
+	// land under any id of this photo key. An unsealed one lies beside a sealed one, so a plain copy needs no such
+	// check.
+	for _, id := range ref.all {
+		if slices.Contains(ref.ids, id) {
+			continue
+		}
+		if f := checkKept(store, key, photoRef{ids: []string{id}, key: ref.key}); f != nil {
+			if f.Code == "record_other_key" {
+				f.hint("The new copy's record can belong with the records of photo " + id + " here. To move those to this key, run lps records rotate, with the key file that they are sealed to as --key-file and this one as --to-key.")
+			}
+			return ref, given, f
+		}
+	}
+	return ref, given, nil
+}
+
+// sealedTo says that a record under one of ids is sealed to key, and with named, that it names an organization.
+func sealedTo(store records.Store, key *records.Key, ids []string, named bool) bool {
+	return slices.ContainsFunc(ids, func(id string) bool {
+		entries, _ := store.Photo(id)
+		return slices.ContainsFunc(entries, func(e records.Entry) bool {
+			return e.Sealed && e.Photo.KeyID == key.ID() && !(named && isLocal(e.Photo.OrgID))
+		})
+	})
 }
 
 // fileForgotten is what a delete takes that an import does not give back: which file the photo
@@ -411,7 +440,7 @@ func refuseReplaced(store records.Store, key *records.Key) *failure {
 	case err != nil:
 		return storeFailure(err)
 	case by != "":
-		return fail(exitRefused, "records_key_replaced", fmt.Sprintf("lps records rotate moved the records here from this key, key id %s, to key id %s. Nothing was sent.", key.ID(), by)).
+		return fail(exitRefused, "records_key_replaced", fmt.Sprintf("lps records rotate replaced this records key, key id %s, with key id %s. Nothing was sent.", key.ID(), by)).
 			hint("Set " + recordsKeyEnv + " to the new key file, or pass it with --key-file.")
 	}
 	return nil
@@ -507,7 +536,12 @@ func hasLabel(store records.Store, key *records.Key, ids []string, label string)
 			}
 			if text == label {
 				f := fail(exitNeedsNewKey, "copy_exists", "This photo already has a copy for this label, copy "+e.CopyID+". Nothing was sent.")
-				return f.hint("Use that copy. To make another one, add --new-copy. That is billed.")
+				// The label is kept before the file is written, so the file may not be there.
+				way := "If you have that copy, use it."
+				if _, details := labelOf(e, key); details != nil && details.CopyPath != "" {
+					way = fmt.Sprintf("lps was to write that copy to %q", details.CopyPath) + ". If it is there, use it. If it was never written, run the command that made it again, without --new-copy. lps then writes it at no charge, or says why it cannot."
+				}
+				return f.hint(way + " To make another one, add --new-copy. That is billed.")
 			}
 		}
 	}

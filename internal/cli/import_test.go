@@ -14,6 +14,8 @@ package cli
 //   - It prints a photo key, the records key, a copy's name or a picture, or leaves a label or a
 //     key readable in a sealed folder.
 //   - It runs beside lps records rotate, and a record ends up on the old key.
+//   - It keeps records under a key that rotate has replaced, and does not say that the new key
+//     does not trace them.
 //   - It runs beside lps records delete, and leaves a copy without its photo's part.
 //   - It is stopped part way, and running it again does not finish.
 //   - It keeps a copy under a second photo id, so lps copy, save or delete miss a part of it.
@@ -49,6 +51,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lensproof/lps-cli/internal/records"
 )
@@ -605,6 +608,11 @@ func TestImportLeavesWhatIsHereAsItIs(t *testing.T) {
 		m = h.imports(exitOK, "", "--plain-record", file)
 		if tally(t, m) != [4]int{0, 1, 0, 0} || strings.Contains(notices(m), "No label") {
 			t.Errorf("a sealed copy with a label: %v", m)
+		}
+		// Who it is for cannot be read without the key, so a label asked for is not dropped quietly.
+		m = h.imports(exitOK, "", "--plain-record", "--for", "Eli", file)
+		if said := notices(m); !strings.Contains(said, "Eli was not used") || !strings.Contains(said, "records key") {
+			t.Errorf("notices %q", said)
 		}
 	})
 
@@ -1602,6 +1610,58 @@ func TestImportAndRotateDoNotInterleave(t *testing.T) {
 	}
 	defer unlock()
 	h.imports(exitOK, "", "--timeout", "2s", file)
+}
+
+// What is imported with a key that rotate has replaced stays on that key, so the new one does not
+// trace it. Old exports open only with the old key, so the import goes on, and says so. This one
+// waited for the rotation.
+func TestImportSaysThatItsRecordsKeyWasReplaced(t *testing.T) {
+	h := newTraceHarness(t)
+	oldFile, nextFile := h.vars["LPS_RECORDS_KEY"], filepath.Join(h.dir, "next-key.pem")
+	next := newKeyFile(t, nextFile)
+	h.sealed(newShot(1, toward(0.3)), "local", "Dana")
+	s := newShot(2, toward(0.95))
+	trace := h.trace(s, "org_01TEST")
+	file := h.recordFile(consoleFile, trace)
+
+	release := holdStore(t, h.store)
+	imported := make(chan int, 1)
+	go func() { imported <- h.run("records", "import", "--json", file) }()
+	select {
+	case <-imported:
+		t.Fatal("the import did not wait")
+	case <-time.After(500 * time.Millisecond):
+	}
+	if _, err := h.store.Rotate(context.Background(), h.key, next); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	if code := <-imported; code != exitOK || tally(t, h.json()) != [4]int{1, 0, 1, 0} {
+		t.Fatalf("exit %d\n%s", code, h.stdout.String())
+	}
+	said := notices(h.json())
+	for _, want := range []string{h.key.ID(), next.ID(), "lps records rotate", "--to-key"} {
+		if !strings.Contains(said, want) {
+			t.Errorf("the notices lack %q: %s", want, said)
+		}
+	}
+	if code := h.run("records", "import", file); code != exitOK || !strings.Contains(h.stderr.String(), next.ID()) {
+		t.Errorf("a person is not told: exit %d\n%s", code, h.stderr.String())
+	}
+
+	// What it says to run makes the new key trace the copy.
+	if code := h.run("records", "rotate", "--key-file", oldFile, "--to-key", nextFile); code != exitOK {
+		t.Fatalf("rotate: exit %d\n%s", code, h.stderr.String())
+	}
+	h.vars["LPS_RECORDS_KEY"] = nextFile
+	h.tr.shows, h.tr.matched = s.picture, trace.Name
+	if m := h.expect(exitOK, "", h.suspect); m["label"] != "Dana Reyes" {
+		t.Errorf("%v", m)
+	}
+	// The key in use is not called replaced.
+	if said := notices(h.imports(exitOK, "", file)); strings.Contains(said, "lps records rotate") {
+		t.Errorf("notices %q", said)
+	}
 }
 
 // An import writes a photo's part and then its copies, so a delete between the two would leave

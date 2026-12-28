@@ -30,7 +30,9 @@ the exit code and `error.code`, never on `error.message`.
   saved with Lens Proof.
   A `none` has `reason`: `no_mark`, `no_lookalike` or `not_compared`. With `no_mark` it has the
   `photoId` of a photo that looks like the picture, and `photoName` when kept. That photo is not a
-  match. Read `verdict` or the exit code. `photosNotCompared` counts photos that looked like the
+  match. Read `verdict` or the exit code. A match with `labelNotOpened` has a label here that was
+  not read, so do not say that the copy has none. It is sealed, and no records key was given, or it
+  is sealed to another key. `photosNotCompared` counts photos that looked like the
   picture and were left out, because `lps` compares at most five kept pictures, and a photo kept
   with two takes two of them. An answer with it is not complete. `--report <path>` also writes the answer to a text file
   and reports `reportPath`. Use it only when the person asks for a file. The file names who the
@@ -44,7 +46,8 @@ the exit code and `error.code`, never on `error.message`.
   counts photos left out because they have no marked copies to trace, which is not a failure.
   `photosKeptWithoutCopies` counts photos kept from an export that held none of their copies.
   `photo_key_conflict` from an import means that the photo here under that id has another picture
-  or fingerprint. Tell the person, and delete nothing without their yes.
+  or fingerprint. Tell the person, and delete nothing without their yes. A notice can say that the
+  records key was replaced: tell the person, who runs the rotate it names.
   `--for <label>` names who the copies of trace records are for. Pass the paths, and do not open
   the files: a trace record is a secret. It needs a records key, as `lps copy` does. It does not
   read a file named `.pem`. Import only records from someone the person trusts, and ask when you do
@@ -115,7 +118,7 @@ Branch on `error.code`. Full guide: `lps help troubleshooting`.
 - Exit 6, any code: rerun the same command after `error.retryAfterSeconds` seconds if that field is present. If `error.hint` says to run it without `--new-key` or `--new-copy`, leave that flag out: with it, the rerun is a new, billed request.
 - `needs_new_key`, `idempotency_key_used`, `idempotency_replay_limit`: exit 7. Ask the person before `--new-key`, or `--new-copy` for `lps copy`; it bills again. With `recordsKeyId`, an earlier copy of that photo was made with another records key, so tell the person that key id first. If the message says that the file was sent with more than one key, ask before `--idempotency-key <key>` too: it bills again if that key was not billed.
 - `idempotency_key_not_honored`: exit 7. A starter workspace ignores `--idempotency-key <key>`; ask the person before signing without it, because that spends a starter signature.
-- `copy_exists`: exit 7. This photo already has a copy for this label. Use that copy, or ask the person before `--new-copy`.
+- `copy_exists`: exit 7. This photo already has a copy for this label. Use that copy, or ask the person before `--new-copy`. When the file at the path in `error.hint` was never written, rerun the command that made the copy, without `--new-copy`.
 - `output_write_failed`, `record_write_failed`: exit 1. The file may be billed, and it was not written. Fix the folder or the name, then rerun without `--new-key` or `--new-copy`. `lps trace --report` is not billed.
 - `unrecognized_file`, `file_too_large`: exit 5. Check `lps formats --json`.
 - `unsupported_photo_type`, `photo_size_unsupported`, `photo_type_unsupported`, `unreadable_file`, `copy_too_large`, `location_not_removable`: exit 5. This photo cannot be used as it is. Tell the person.

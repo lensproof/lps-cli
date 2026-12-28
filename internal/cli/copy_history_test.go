@@ -102,7 +102,7 @@ func TestCopyRefusesARecordsKeyThatCannotOpenThisPhoto(t *testing.T) {
 }
 
 // The API's own record can land in a folder this file has never used, where an older key's
-// photo record stays. The copy must not go out with it.
+// photo record stays. That is found before the send, or the copy is billed and never written.
 func TestCopyReadsItsRecordBackBeforeTheCopy(t *testing.T) {
 	key := photoKey()
 	first, second := copyTrace(key), copyTrace(key)
@@ -110,25 +110,207 @@ func TestCopyReadsItsRecordBackBeforeTheCopy(t *testing.T) {
 	sealed, _ := h.key.Seal("org_01TEST", first, true)
 	other, k2 := h.otherKeyFile()
 	again, _ := k2.Seal("org_01TEST", second, true)
-	h.api.replies = []reply{copyReply(t, first, &sealed, signedJPEG), copyReply(t, second, &again, signedJPEG)}
+	h.api.replies = []reply{copyReply(t, first, &sealed, signedJPEG), copyReply(t, second, &again, signedJPEG), copyReply(t, copyTrace(key), nil, signedJPEG), copyReply(t, second, &again, signedJPEG)}
 	h.expect(exitOK, "", h.photo, "--for", "Dana")
 	elsewhere := copyTrace(key)
 	elsewhere.PhotoID = records.PhotoID(key, "org_another")
 	data, _ := json.Marshal(elsewhere)
 	edited := h.file("edited.jpg", append(append([]byte{}, jpeg...), 'x'))
 	args := []string{edited, "--for", "Kim", "--key-file", other, "--photo-key-from", h.file("elsewhere.json", data)}
-	// The first copy's label may be this one, so nothing is sent while it is there.
+	// The first copy's label may be this one, and without it the record is in the way all the same.
 	h.expect(exitRefused, "record_other_key", args...)
-	if n := len(h.api.requests()); n != 1 {
-		t.Fatalf("%d requests, want the first copy's only", n)
+	if _, hint := failureOf(h.json()); !strings.Contains(hint, sealed.PhotoID) || !strings.Contains(hint, "lps records rotate") {
+		t.Errorf("no way out: %q", hint)
 	}
 	labels, _ := filepath.Glob(filepath.Join(h.store.Dir, "*", "*.label"))
 	for _, l := range labels {
 		os.Remove(l)
 	}
+	h.expect(exitRefused, "record_other_key", args...)
+	if n := len(h.api.requests()); n != 1 {
+		t.Fatalf("%d requests, want the first copy's only", n)
+	}
+	// A damaged one that another run writes while the copy is on its way is found when the record is read back.
+	folder := filepath.Join(h.store.Dir, sealed.PhotoID)
+	if err := os.RemoveAll(folder); err != nil {
+		t.Fatal(err)
+	}
+	h.api.before = func() {
+		h.store.Add(sealed)
+		os.WriteFile(filepath.Join(folder, "photo.json"), nil, 0o600)
+	}
 	h.expect(exitInternal, "record_write_failed", args...)
 	if len(h.outputs()) != 1 {
 		t.Fatal("a copy went out whose record does not open")
+	}
+	if err := os.RemoveAll(folder); err != nil {
+		t.Fatal(err)
+	}
+	// A plain record lies beside what is sealed, so none of that is in its way.
+	h.api.before = nil
+	fresh := h.file("fresh.jpg", append(append([]byte{}, jpeg...), 'y'))
+	h.expect(exitOK, "", fresh, "--for", "Lee", "--plain-record", "--photo-key-from", h.file("elsewhere.json", data))
+	h.api.before = func() { h.store.Add(sealed) } // one of another key, and the new record lies beside it
+	if m := h.expect(exitOK, "", append(args, "--new-copy")...); m["photoId"] != records.PhotoID(key, localOrg) {
+		t.Errorf("the record is kept under %v", m["photoId"])
+	}
+}
+
+// A damaged record that the new copy would join is found before the send, also when only the photo key leads to it.
+// One of another photo is not in the way.
+func TestCopyFindsADamagedRecordBeforeTheSend(t *testing.T) {
+	for name, damaged := range map[string]bool{"of this photo": true, "of another photo": false, "in a folder [x]": true, "with no copy beside it": true} {
+		t.Run(name, func(t *testing.T) {
+			key := photoKey()
+			first, second := copyTrace(key), copyTrace(key)
+			if !damaged {
+				first = copyTrace(photoKey())
+			}
+			h := newCopyHarness(t)
+			if name == "in a folder [x]" {
+				h.store.Dir = filepath.Join(h.dir, name)
+				h.vars["LPS_RECORDS_DIR"] = h.store.Dir
+			}
+			sealed, _ := h.key.Seal("org_01TEST", first, true)
+			again, _ := h.key.Seal("org_01TEST", second, true)
+			h.api.replies = []reply{copyReply(t, first, &sealed, signedJPEG), copyReply(t, second, &again, signedJPEG)}
+			h.expect(exitOK, "", h.photo, "--for", "Dana")
+			if name == "with no copy beside it" { // another photo of the organization still names it
+				os.Remove(filepath.Join(h.store.Dir, sealed.PhotoID, sealed.CopyID+".json"))
+				other, _ := h.key.Seal("org_01TEST", copyTrace(photoKey()), true)
+				if err := h.store.Add(other); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(filepath.Join(h.store.Dir, sealed.PhotoID, "photo.json"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			elsewhere := copyTrace(key)
+			elsewhere.PhotoID = records.PhotoID(key, "org_another")
+			data, _ := json.Marshal(elsewhere)
+			edited := h.file("edited.jpg", append(append([]byte{}, jpeg...), 'x'))
+			args := []string{edited, "--for", "Kim", "--photo-key-from", h.file("elsewhere.json", data)}
+			if !damaged {
+				h.expect(exitOK, "", args...)
+				return
+			}
+			h.expect(exitRefused, "records_folder_unusable", args...)
+			if n := len(h.api.requests()); n != 1 {
+				t.Errorf("%d requests, and the second copy is billed and cannot be kept", n)
+			}
+		})
+	}
+}
+
+// A record of another organization, on another key, is not in the way of a copy that goes with the photo's own
+// record, or with the organization that the API names.
+func TestCopyIsNotStoppedByAnotherOrganizationsRecord(t *testing.T) {
+	for name, c := range map[string]struct{ named, edited bool }{
+		"with the photo's own record":         {false, false},
+		"with the organization that is named": {true, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			key := photoKey()
+			first, second := copyTrace(key), copyTrace(key)
+			h := newCopyHarness(t)
+			var sealed *records.Record
+			if c.named {
+				r, _ := h.key.Seal("org_01TEST", first, true)
+				sealed = &r
+			}
+			again, _ := h.key.Seal("org_01TEST", second, true)
+			h.api.replies = []reply{copyReply(t, first, sealed, signedJPEG), copyReply(t, second, &again, signedJPEG)}
+			h.expect(exitOK, "", h.photo, "--for", "Dana")
+			_, k2 := h.otherKeyFile()
+			theirs := copyTrace(key)
+			theirs.PhotoID = records.PhotoID(key, "org_another")
+			foreign, _ := k2.Seal("org_another", theirs, true)
+			if err := h.store.Add(foreign); err != nil {
+				t.Fatal(err)
+			}
+			args := []string{h.photo, "--for", "Kim"}
+			if c.edited {
+				elsewhere := copyTrace(key)
+				elsewhere.PhotoID = records.PhotoID(key, "org_elsewhere")
+				data, _ := json.Marshal(elsewhere)
+				args = []string{h.file("edited.jpg", append(append([]byte{}, jpeg...), 'x')), "--for", "Kim", "--photo-key-from", h.file("elsewhere.json", data)}
+			}
+			h.expect(exitOK, "", args...)
+		})
+	}
+}
+
+// Which organization the API key belongs to is known only once the copy is billed. When its records of this photo
+// are on another key, the copy is still written, and its record lies beside them.
+func TestCopyIsKeptBesideAnotherKeysRecords(t *testing.T) {
+	key := photoKey()
+	first, second := copyTrace(key), copyTrace(key)
+	h := newCopyHarness(t)
+	ours, _ := h.key.Seal("org_01TEST", first, true)
+	second.PhotoID = records.PhotoID(key, "org_another")
+	theirs, _ := h.key.Seal("org_another", second, true)
+	h.api.replies = []reply{copyReply(t, first, &ours, signedJPEG), copyReply(t, second, &theirs, signedJPEG)}
+	h.expect(exitOK, "", h.photo, "--for", "Dana")
+	_, k2 := h.otherKeyFile()
+	there := copyTrace(key)
+	there.PhotoID = second.PhotoID
+	foreign, _ := k2.Seal("org_another", there, true)
+	if err := h.store.Add(foreign); err != nil {
+		t.Fatal(err)
+	}
+	elsewhere := copyTrace(key)
+	elsewhere.PhotoID = records.PhotoID(key, "org_elsewhere")
+	data, _ := json.Marshal(elsewhere)
+	m := h.expect(exitOK, "", h.file("edited.jpg", append(append([]byte{}, jpeg...), 'x')), "--for", "Kim", "--photo-key-from", h.file("elsewhere.json", data))
+	if m["photoId"] != records.PhotoID(key, localOrg) {
+		t.Errorf("the record is kept under %v", m["photoId"])
+	}
+}
+
+// The record that lies there is of this records key, and damaged. The copy is not kept apart from it: lps says that
+// the record could not be kept, and writes no copy.
+func TestCopySaysThatADamagedRecordIsInTheWay(t *testing.T) {
+	key := photoKey()
+	first, second := copyTrace(key), copyTrace(key)
+	h := newCopyHarness(t)
+	ours, _ := h.key.Seal("org_01TEST", first, true)
+	second.PhotoID = records.PhotoID(key, "org_another")
+	theirs, _ := h.key.Seal("org_another", second, true)
+	h.api.replies = []reply{copyReply(t, first, &ours, signedJPEG), copyReply(t, second, &theirs, signedJPEG)}
+	h.expect(exitOK, "", h.photo, "--for", "Dana")
+	there := copyTrace(key)
+	there.PhotoID = second.PhotoID
+	damaged, _ := h.key.Seal("org_another", there, true)
+	raw := []byte(damaged.Photo)
+	for i := len(raw) / 2; i < len(raw)/2+8; i++ { // still base64, and no longer what was sealed
+		raw[i] = map[bool]byte{true: 'B', false: 'A'}[raw[i] == 'A']
+	}
+	damaged.Photo = string(raw)
+	if err := h.store.Add(damaged); err != nil {
+		t.Fatal(err)
+	}
+	elsewhere := copyTrace(key)
+	elsewhere.PhotoID = records.PhotoID(key, "org_elsewhere")
+	data, _ := json.Marshal(elsewhere)
+	h.expect(exitInternal, "record_write_failed", h.file("edited.jpg", append(append([]byte{}, jpeg...), 'x')), "--for", "Kim", "--photo-key-from", h.file("elsewhere.json", data))
+}
+
+// The same as TestSignNewKeyLostAndThenRefusedSaysToDropTheFlag.
+func TestNewCopyLostAndThenRefusedSaysToDropTheFlag(t *testing.T) {
+	h := newCopyHarness(t)
+	n := 0
+	h.api.answer = func(r got) reply {
+		if r.path == "/v1/usage" {
+			return usageOf("approved")
+		}
+		if n++; n == 1 {
+			return reply{status: 502, code: "signing_failed"}
+		}
+		return reply{status: 403, code: "customer_paused"}
+	}
+	exit := h.run("copy", h.photo, "--for", "Dana", "--new-copy", "--json")
+	if _, hint := failureOf(h.json()); exit != exitAccount || !strings.Contains(hint, "without --new-copy") || strings.Contains(hint, "--new-key") {
+		t.Errorf("exit %d: %q", exit, hint)
 	}
 }
 

@@ -254,7 +254,12 @@ otherwise next to the input, named `YYYY-MM-DD_<name>-signed.<ext>`.
 ### `copy_exists` (exit 7)
 
 This photo already has a copy for this label, or the same command already made one. Nothing was sent.
-Use the copy it names. Add `--new-copy` only if you want another copy and mean to pay for it.
+If you have that copy, use it.
+
+The label is kept before the file is written, so a copy can be billed and its file missing. The hint
+then names where `lps` was to write it. Run the command that made it again, without `--new-copy`.
+`lps` then writes it with the same `Idempotency-Key` at no charge, or says why it cannot. Add
+`--new-copy` only if you want another copy and mean to pay for it.
 
 ### `no_records_key` (exit 2)
 
@@ -330,6 +335,10 @@ The API made the copy, and lps could not keep its trace record. A copy without a
 traced, so lps did not write the copy either. It may be billed. Fix the records folder, then run the
 same command again, without `--new-copy`.
 
+lps checks the records that it can find for the photo before it sends. It cannot always check a damaged
+record that lies under an organization which only the API's answer names. The copy is then made, and may
+be billed, before lps finds the damage.
+
 A message that a record under a photo id has another photo key means that a file there is in the way.
 `lps records delete <photoId>` removes every record of that photo here. If some of them are your own,
 first run `lps records export -o <new file>`, and import that file after the delete. The export leaves
@@ -344,6 +353,11 @@ again.
 
 lps cannot read or write the folder that holds the trace records, or a file in it is damaged. The
 message names it. `LPS_RECORDS_DIR` must be an absolute path of a folder that you can write to.
+
+For a damaged record file, put back your backup of it, or of the folder that it is in. Without a backup,
+move that whole folder out of the records folder, and keep it. Then run `lps records import` on an export or
+on the trace records of those copies. lps does not know what is not brought back, such as who a copy was for,
+so it does not say `copy_exists` for it, and making that copy again is billed.
 
 ## Tracing
 
@@ -435,6 +449,9 @@ exports and old backups still need it.
 another one. The message has both key ids. Nothing was sent. Set `LPS_RECORDS_KEY` to the new key
 file, or pass it with `--key-file`. If you want the old key back, rotate to it. If the new key file is
 lost, make another key with `lps records key new` and use that one.
+
+`lps records import` still takes the old key, because old exports open only with it. It then says that
+what it keeps does not trace with the new key, and how to move it.
 
 ### `records_busy` (exit 6)
 

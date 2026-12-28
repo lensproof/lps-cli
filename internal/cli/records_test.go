@@ -325,6 +325,21 @@ func TestRecordsDelete(t *testing.T) {
 	}
 }
 
+// One damaged file stops the commands that read the folder. Another folder is not the way out:
+// the records are in this one.
+func TestRecordsSaysWhatToDoWithADamagedFile(t *testing.T) {
+	h := newRecordsHarness(t)
+	r := h.stored("Dana")
+	label := filepath.Join(h.store.Dir, r.PhotoID, r.CopyID+".label")
+	if err := os.WriteFile(label, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	message, hint := failureOf(h.expect(exitRefused, "records_folder_unusable", "records", "list", "--key-file", h.keyFile))
+	if !strings.Contains(message, label) || !strings.Contains(hint, "move") || !strings.Contains(hint, "backup") || strings.Contains(hint, "LPS_RECORDS_DIR") {
+		t.Errorf("message %q, hint %q", message, hint)
+	}
+}
+
 func TestRecordsUsageAndFolder(t *testing.T) {
 	h := newRecordsHarness(t)
 	for _, args := range [][]string{

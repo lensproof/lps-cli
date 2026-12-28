@@ -19,6 +19,7 @@ import (
 	"io/fs"
 	"iter"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -71,14 +72,19 @@ func keptApart(store records.Store, photoKey []byte, encoded string) (ids, all [
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, nil, err
 	}
+	damaged, orgs := map[string]error{}, []string(nil)
 	for _, folder := range folders {
 		entries, err := store.Photo(folder.Name())
 		if err != nil {
+			damaged[folder.Name()] = err
+			orgs = append(orgs, organizationsIn(filepath.Join(store.Dir, folder.Name()))...)
 			continue
 		}
 		for _, e := range entries {
 			if e.Sealed {
-				if org := cmp.Or(e.Record.OrgID, e.Photo.OrgID); records.PhotoID(photoKey, org) == e.PhotoID {
+				org := cmp.Or(e.Record.OrgID, e.Photo.OrgID)
+				orgs = append(orgs, org)
+				if records.PhotoID(photoKey, org) == e.PhotoID {
 					all = append(all, e.PhotoID)
 					if isLocal(org) {
 						ids = append(ids, e.PhotoID)
@@ -89,7 +95,26 @@ func keptApart(store records.Store, photoKey []byte, encoded string) (ids, all [
 			}
 		}
 	}
+	// A damaged record of another photo is not in this copy's way. Its id says which photo it is of, with an
+	// organization that any record here names.
+	for _, org := range orgs {
+		if err := damaged[records.PhotoID(photoKey, org)]; err != nil {
+			return nil, nil, err
+		}
+	}
 	return ids, all, nil
+}
+
+// organizationsIn are the organizations that the sealed records in a photo folder name, as far as they can be read.
+func organizationsIn(folder string) (orgs []string) {
+	files, _ := os.ReadDir(folder)
+	for _, file := range files {
+		var r records.Record
+		if data, err := os.ReadFile(filepath.Join(folder, file.Name())); err == nil && json.Unmarshal(data, &r) == nil && r.OrgID != "" {
+			orgs = append(orgs, r.OrgID)
+		}
+	}
+	return orgs
 }
 
 var photosWait = 10 * time.Second
@@ -131,10 +156,14 @@ type joiner struct {
 }
 
 // joins says whether the copy goes with the half kept at e. It does when the two are one. It also
-// does when the kept one does not open, so that reading the copy back refuses it instead of
-// putting the copy elsewhere. After maxCompared pictures only one with the same bytes joins, and
+// does when the kept one is damaged, so that reading the copy back refuses it instead of
+// putting the copy elsewhere. With one of another records key it does not: the copy is billed by
+// now, and could not be read back there. After maxCompared pictures only one with the same bytes joins, and
 // the copy is kept apart otherwise.
 func (j *joiner) joins(ctx context.Context, e records.Entry) (bool, error) {
+	if j.key != nil && e.Sealed && e.Photo.KeyID != "" && e.Photo.KeyID != j.key.ID() {
+		return false, nil
+	}
 	_, kept, err := openPrint(j.store, j.key, e)
 	if err != nil {
 		return true, nil

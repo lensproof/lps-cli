@@ -99,6 +99,10 @@ A none also says why. With `--json`, `reason` is one of these:
 When the answer is not a match and photos that looked like the picture were left out, `lps` says how
 many (`photosNotCompared` with `--json`).
 
+A match says who the copy is for when its label is here and opens. When a label is here that `lps`
+did not read, because it is sealed to another key or you gave no records key, the answer says so
+(`labelNotOpened` with `--json`).
+
 `lps trace found.jpg --report result.txt` also writes the answer to a small text file, to keep or
 to hand to someone. The report names who the copy is for, so share it with care. It has the
 picture's SHA-256, the file names of your photo, the signed copy and the picture, and the signed
@@ -138,6 +142,9 @@ kept beside it under another photo id, and `lps trace` compares both. `lps copy`
 photo of an export cannot move to another id, so it is skipped with its copies, with
 `photo_key_conflict`. When an export holds a photo and none of its copies, the photo is kept and
 import says so.
+
+Import takes a records key that `lps records rotate` has replaced, because old exports open only with
+it. It then says that what it keeps does not trace with the new key, and which rotate moves it.
 
 After `lps records delete`, lps no longer knows which file the photo was, also when you import its
 records again. To copy that file again, add `--photo-key-from` with a record of it, such as
@@ -213,10 +220,11 @@ lps records rotate --key-file ~/records-key.pem --to-key ~/records-key-new.pem
    that has a file name and path beside it. It leaves that label on the old key and exits `5`.
 2. If your organization uses the console's Sealing key, an admin replaces it there before you rotate.
    `lps records key answer` with `--key-file ~/records-key-new.pem` answers its check.
-3. Point `LPS_RECORDS_KEY` at the new file everywhere you use `lps`, and then rotate. Once no record
-   or label here is left on the old key, `lps copy` refuses it before it sends anything
-   (`records_key_replaced`). That is so after exit `0`, and also when all that a run left is sealed
-   to a third key. An `lps` before v0.7.0 does not refuse it: the record of its copy goes to the old
+3. Point `LPS_RECORDS_KEY` at the new file everywhere you use `lps`, and then rotate. When a run
+   ends and has left no record or label here on the old key, `lps copy` refuses that key before it sends
+   anything (`records_key_replaced`). That is so after exit `0`, and also when all that the run left is
+   sealed to a third key. If a run was stopped, run it again until it ends, before you rotate to one
+   more key. An `lps` before v0.7.0 does not refuse it: the record of its copy goes to the old
    key, and the same rotate command, run again, moves it.
 4. If you save records with Lens Proof, run `lps records save`. It can now save the photos that were
    refused with `sealing_key_changed`.

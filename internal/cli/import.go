@@ -168,6 +168,17 @@ func (c *cmd) recordsImport(ctx context.Context, rf recordsFlags, store records.
 	}
 	defer unlock()
 
+	// A replaced key is taken, because old exports open only with it. Read under the lock, so that
+	// a rotation this run waited for counts.
+	if im.key != nil {
+		by, err := store.ReplacedBy(im.key.ID())
+		if err != nil {
+			return nil, storeFailure(err)
+		}
+		if by != "" {
+			c.note(fmt.Sprintf("lps records rotate replaced this records key, key id %s, with key id %s. What is imported with this key stays on it, and lps trace does not open it with the new key. To move it, run lps records rotate again, with this key file as --key-file and the new one as --to-key.", im.key.ID(), by))
+		}
+	}
 	var stopped *failure
 	for _, path := range files {
 		if stopped = im.file(ctx, path); stopped != nil {
@@ -522,6 +533,8 @@ func (im *importer) alreadyHere(path string, t records.Trace, mine []records.Ent
 		}
 	case kept != "":
 		im.notUsed(path, at.CopyID, kept, label)
+	default: // only without a records key: with one, a label that does not open is a skip
+		im.note("%s: copy %s has a label here that is sealed, and lps does not read it without your records key, so the label %s was not used.", path, at.CopyID, quoted(label))
 	}
 	im.traced = true
 	im.here++

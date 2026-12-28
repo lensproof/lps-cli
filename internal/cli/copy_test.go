@@ -200,6 +200,42 @@ func TestCopyNeverMakesASecondBilledCopyUnasked(t *testing.T) {
 	}
 }
 
+// The copy that a label names can be one that was billed and never written. Its owner has no file
+// to use, and needs to know where it was to go and how to get it.
+func TestCopyExistsSaysWhatToDoWhenTheFileWasNeverWritten(t *testing.T) {
+	// A replayed key gets the same answer again.
+	made := copyReply(t, copyTrace(photoKey()), nil, signedJPEG)
+	h := newCopyHarness(t, made, answered(map[string]string{"status": "approved"}), made)
+	out := filepath.Join(h.dir, "for-dana.jpg")
+	// The name is taken while the answer is on its way.
+	h.api.before = func() { os.WriteFile(out, nil, 0o600) }
+	h.expect(exitInternal, "output_write_failed", h.photo, "--for", label, "-o", out)
+	os.Remove(out)
+	// Another command for the same person, so not a rerun of the one that was billed.
+	other := []string{h.photo, "--for", label, "--ai-source", "trained_algorithmic_media"}
+	_, hint := failureOf(h.expect(exitNeedsNewKey, "copy_exists", other...))
+	for _, want := range []string{out, "never written", "again, without --new-copy", "add --new-copy", "billed"} {
+		if !strings.Contains(hint, want) {
+			t.Errorf("the hint lacks %q: %s", want, hint)
+		}
+	}
+	// What it says works: the command that made the copy writes it, with the same key.
+	m := h.expect(exitOK, "", h.photo, "--for", label, "-o", out)
+	if got := h.api.requests(); got[0].header.Get("Idempotency-Key") != got[2].header.Get("Idempotency-Key") {
+		t.Error("the rerun was a new, billed request")
+	}
+	// A label without a path, as an import or an earlier lps keeps it, names none.
+	old, err := h.key.SealLabel(m["photoId"].(string), m["copyId"].(string), label)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeLabel(t, filepath.Join(h.store.Dir, m["photoId"].(string), m["copyId"].(string)+".label"), old)
+	_, hint = failureOf(h.expect(exitNeedsNewKey, "copy_exists", other...))
+	if strings.Contains(hint, "write") || !strings.Contains(hint, "--new-copy") || !strings.Contains(hint, "billed") {
+		t.Errorf("hint %q", hint)
+	}
+}
+
 func TestCopyRerunAfterALostAnswerSendsTheSameKeys(t *testing.T) {
 	key := photoKey()
 	trace := copyTrace(key)

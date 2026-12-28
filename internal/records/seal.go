@@ -408,7 +408,7 @@ func (k *Key) sealDetails(l Label, data []byte) (Label, error) {
 // OpenDetails opens what SealDetails sealed, and gives nil for a label that holds none.
 func (k *Key) OpenDetails(l Label) (*Details, error) {
 	if (l.Version == detailedVersion) != (l.Details != "") {
-		return nil, errDamaged
+		return nil, ErrDamaged
 	}
 	if l.Details == "" {
 		return nil, nil

@@ -193,7 +193,8 @@ type sealedFile struct {
 // parser reads bytes as the kind of file, in the place, that it was made for.
 type parser func(data []byte) (sealedFile, error)
 
-var errDamaged = errors.New("the file is damaged, or it does not belong there")
+// ErrDamaged is a file in the store that cannot be read as what its name and place say it is.
+var ErrDamaged = errors.New("the file is damaged, or it does not belong there")
 
 func unknownForm(version int, suite string) error {
 	return fmt.Errorf("the file is sealed in a form this lps does not know: version %d, suite %.64q", version, suite)
@@ -204,14 +205,14 @@ func photoPart(photoID string) parser {
 	return func(data []byte) (sealedFile, error) {
 		var r Record
 		if json.Unmarshal(data, &r) != nil {
-			return sealedFile{}, errDamaged
+			return sealedFile{}, ErrDamaged
 		}
 		f := sealedFile{keyID: r.KeyID}
 		switch {
 		case r.Version != Version || r.Suite != Suite:
 			return f, unknownForm(r.Version, r.Suite)
 		case r.PhotoID != photoID || r.KeyID == "" || r.OrgID == "" || strings.Contains(r.OrgID, "|") || r.CopyID != "" || r.Copy != "":
-			return f, errDamaged
+			return f, ErrDamaged
 		}
 		f.open = func(k *Key) ([][]byte, error) {
 			index, _, err := k.openIndex(r)
@@ -237,14 +238,14 @@ func labelFile(photoID, copyID string) parser {
 	return func(data []byte) (sealedFile, error) {
 		var l Label
 		if json.Unmarshal(data, &l) != nil {
-			return sealedFile{}, errDamaged
+			return sealedFile{}, ErrDamaged
 		}
 		f := sealedFile{keyID: l.KeyID}
 		switch {
 		case l.Version != Version && l.Version != detailedVersion || l.Suite != Suite:
 			return f, unknownForm(l.Version, l.Suite)
 		case l.PhotoID != photoID || l.CopyID != copyID || l.KeyID == "" || (l.Version == detailedVersion) != (l.Details != ""):
-			return f, errDamaged
+			return f, ErrDamaged
 		}
 		f.open = func(k *Key) ([][]byte, error) {
 			text, err := k.OpenLabel(l)
