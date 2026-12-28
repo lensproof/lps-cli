@@ -69,6 +69,7 @@ When a finding is fixed, make its guard a constant that is `TRUE` in `<Model>.cf
 | FolderMove | When an entry held two sent keys and the newer send had never arrived, the next run sent the newer key without a question, and the file could be billed twice | fixed after v0.7.1, `two-keys-not-asked` |
 | FolderMove | When the old folder and the state folder both had a sent entry for a file, the older one gave way with what only it knew. A billed key could then count as never billed, when v0.6.0 and v0.7.0 had the same file at the same time | fixed after v0.7.0, `merge-forgets-send` and `other-stays-behind` |
 | RecordsRotation | A copy made with the old key after rotate had ended kept its record under the old key (`mutant-old-key-after-rotate`) | fixed 2026-12-28 |
+| RecordsRotation | After a rotation stopped half way and went on to a third key, the first key was never noted as replaced. A copy with it was billed and did not trace with the new key (`mutant-third-key-stops-note`) | fixed 2026-12-28 |
 | SigningKey | A run recorded how its send ended on the key of another run (`mutant-outcome-on-another-key`) | fixed 2026-12-27 |
 | SigningKey | Two runs wrote the entry over each other (`mutant-journal-unlocked`, `mutant-newest-key-overwritten`) | fixed 2026-12-27 |
 | SigningKey | After a day of sleep, a retry or a first send went out with a key that the API had forgotten (`mutant-retry-with-old-key`, `mutant-retry-forgets-other-runs`, `mutant-first-send-with-old-key`) | fixed 2026-12-27 |

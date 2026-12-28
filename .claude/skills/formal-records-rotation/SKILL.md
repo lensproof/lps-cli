@@ -7,6 +7,7 @@ description: Use when changing lps records rotate, Journal.Reseal, or the store 
 
 A TLA+ model, checked with TLC. TLC tries every order of the modeled steps within small bounds.
 It follows the sealed files of the records folder, and one unfinished copy in the journal, from the old records key to the new one, while `lps copy` wants to keep new records and rotate is stopped and run again.
+A stopped run can also be followed by a rotation to a third key.
 
 Model: [`RecordsRotation.tla`](../../../docs/formal-verification/models/RecordsRotation/RecordsRotation.tla). Its header maps every step to a function.
 Shared rules: [`docs/formal-verification/README.md`](../../../docs/formal-verification/README.md).
@@ -44,7 +45,7 @@ scripts/formal-verify.sh --sync RecordsRotation
 ## Run
 
 ```bash
-scripts/formal-verify.sh RecordsRotation                      # about 20 s
+scripts/formal-verify.sh RecordsRotation                      # about a minute with 2 workers
 FORMAL_WORKERS=1 scripts/formal-verify.sh RecordsRotation     # slower, with the shortest paths
 ```
 
@@ -58,9 +59,9 @@ FORMAL_WORKERS=1 scripts/formal-verify.sh RecordsRotation     # slower, with the
 
 | Property | Rule | Harm if it breaks |
 |---|---|---|
-| `EveryFileIsWhole` | Each file opens with one of the two keys, whenever rotate stops. | A record is lost for good. |
+| `EveryFileIsWhole` | Each file opens with one of the keys, whenever rotate stops. | A record is lost for good. |
 | `BilledCopyIsKept` | A billed copy is kept, and its record opens. | The user pays for a copy they never get. |
-| `NewKeyOpensAll` | After rotate says that all moved, the new key opens every record. | A leak of that photo is not traced with the new key. |
+| `NewKeyOpensAll` | After rotate says that all moved, the key it moved to opens every record. | A leak of that photo is not traced with the new key. |
 | `NewKeyOpensEntry` | The same for the entry of an unfinished copy. | lps cannot tell whether that copy was billed. |
 | `DoneIsTrue` | Rotate says that all moved only when no file was left. | The user drops the only key that opens a file. |
 | `RerunSucceeds` | A rerun after a stop gets to the end. | The records stay on two keys. |
@@ -79,6 +80,8 @@ Each constant is one guard in the code. It is `TRUE` in the configuration that d
 | `JournalMovesToo` | Rotate also moves the entries of unfinished copies. | `journal-left-behind` |
 | `SkippedIsSaid` | Rotate does not say that all is done when a file was left. | `skipped-not-said` |
 | `ReplacedKeyIsRefused` | A copy with a key that rotate has replaced is refused before it is billed. | `old-key-after-rotate` |
+| `ThirdKeyStillNotes` | A file on a third key does not stop the note that the old key was replaced. | `third-key-stops-note` |
+| `NewToThirdAsHinted` | No guard in the code: `new` to `third` is run only after `old` to `third` said that it left files. | `limit-new-to-third-unasked` |
 
 ## Read a result
 
@@ -108,7 +111,9 @@ After many changes that did not run this, use `/pstack:maintain-formal-verificat
 
 A pass holds for the modeled steps and bounds. It does not replace the Go tests.
 
-- Two copies one after another, two photos, two labels, one damaged label and two stops.
+- Two copies one after another, two photos, two labels, one damaged label, two stops and three keys.
+- The third key is modeled the way `lps` leads there: `old` to `new` stops, `old` to `third` leaves what is on `new` and says so, then `new` to `third` moves it.
+- A limit, `mutant-limit-new-to-third-unasked`: `new` to `third` right after a stopped `old` to `new`. If the stopped run had moved every file and not yet noted `old`, nothing notes it, and a later copy with `old` is not refused. The journal entry of an unfinished copy can also stay on `old`, and `lps copy` then asks before it bills.
 - Commands that only read (`trace`, `records list`, `records export`, `records save`) take no lock. They can see a photo on the new key and its label still on the old one, and say so. That is not modeled.
 - Not modeled: a rotation back to a key that was replaced before (`TestCopyRefusesAKeyThatARotationReplaced`), and `lps records import`, which still takes a replaced key because old exports open only with it. Its records are then on that key until rotate runs again.
-- Not modeled: `lps records delete` (it takes the same lock as rotate), plain records, a third key, and records saved with Lens Proof, which stay on the old key. The move of the journal from the cache folder of an lps before v0.7.0 happens before the entries are sealed again, and has its own model, `FolderMove` (`/formal-folder-move`).
+- Not modeled: `lps records delete` (it takes the same lock as rotate), plain records, and records saved with Lens Proof, which stay on the old key. The move of the journal from the cache folder of an lps before v0.7.0 happens before the entries are sealed again, and has its own model, `FolderMove` (`/formal-folder-move`).

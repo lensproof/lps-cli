@@ -213,10 +213,11 @@ lps records rotate --key-file ~/records-key.pem --to-key ~/records-key-new.pem
    that has a file name and path beside it. It leaves that label on the old key and exits `5`.
 2. If your organization uses the console's Sealing key, an admin replaces it there before you rotate.
    `lps records key answer` with `--key-file ~/records-key-new.pem` answers its check.
-3. Point `LPS_RECORDS_KEY` at the new file everywhere you use `lps`, and then rotate. After that
-   `lps copy` refuses the old key before it sends anything (`records_key_replaced`), if the rotation
-   ended with exit `0`. An `lps` before v0.7.0 does not: the record of its copy goes to the old key, and
-   the same rotate command, run again, moves it.
+3. Point `LPS_RECORDS_KEY` at the new file everywhere you use `lps`, and then rotate. Once no record
+   or label here is left on the old key, `lps copy` refuses it before it sends anything
+   (`records_key_replaced`). That is so after exit `0`, and also when all that a run left is sealed
+   to a third key. An `lps` before v0.7.0 does not refuse it: the record of its copy goes to the old
+   key, and the same rotate command, run again, moves it.
 4. If you save records with Lens Proof, run `lps records save`. It can now save the photos that were
    refused with `sealing_key_changed`.
 

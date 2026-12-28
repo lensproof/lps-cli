@@ -38,8 +38,8 @@ type Skipped struct {
 //
 // A file that cannot be read or opened is listed in Skipped and left. A file that cannot be
 // written stops the run, as ctx does between files, and what was done comes back with the
-// error. When nothing sealed was left, ReplacedBy says so of from. The caller holds the store with
-// HoldStore.
+// error. When nothing is left that may be sealed to from, ReplacedBy says so of from. The caller
+// holds the store with HoldStore.
 func (s Store) Rotate(ctx context.Context, from, to *Key) (done Rotation, err error) {
 	if err := s.private(replacedDir); err != nil {
 		return done, err
@@ -73,7 +73,10 @@ func (s Store) Rotate(ctx context.Context, from, to *Key) (done Rotation, err er
 			}
 		}
 	}
-	if len(done.Skipped) > 0 || done.Photos+done.Labels+done.Already == 0 {
+	// A part on a third key is not on from. One that failed for another reason may be. With nothing
+	// sealed here, as in a wrong folder, no key was replaced.
+	mayBeOnFrom := slices.ContainsFunc(done.Skipped, func(k Skipped) bool { return !errors.Is(k.Err, ErrOtherKey) })
+	if mayBeOnFrom || done.Photos+done.Labels+done.Already+len(done.Skipped) == 0 {
 		return done, nil
 	}
 	note = s.replacedNote(from.ID())

@@ -12,8 +12,11 @@ package cli
 //   - In a half rotated folder lps copy cannot read who has a copy, and bills a second one.
 //   - After a rotation lps copy still takes the old key, and that copy's record stays behind on it.
 //   - lps copy refuses a key that is in use, because of a rotation that did not end or was turned back.
+//   - lps copy takes a key whose records have all moved on, because what another key holds is
+//     still here.
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -849,6 +852,65 @@ func TestCopyThatWaitedForARotationRefusesTheOldKey(t *testing.T) {
 	release()
 	if code := <-copied; code != exitRefused || errCode(h.json()) != "records_key_replaced" || len(h.api.requests()) != 1 {
 		t.Fatalf("exit %d, %d requests\n%s", code, len(h.api.requests()), h.stdout.String())
+	}
+}
+
+// dies is a context that ends once Rotate has asked about it that many times, which it does before
+// each file.
+type dies struct {
+	context.Context
+	files int
+}
+
+func (d *dies) Err() error {
+	if d.files--; d.files < 0 {
+		return context.Canceled
+	}
+	return nil
+}
+
+// A rotation that stopped can be finished by way of a third key, as rotate's own hint leads. The
+// first key is replaced once none of its records is left, and a copy with it would not trace.
+func TestCopyRefusesTheFirstKeyOnceAStoppedRotationWentOnToAThirdKey(t *testing.T) {
+	// Two photos with a label each are four files.
+	for stopped, files := range map[string]int{"half way": 2, "before it noted the first key": 4} {
+		t.Run(stopped, func(t *testing.T) {
+			h := newCopyHarness(t)
+			for range 3 {
+				h.api.replies = append(h.api.replies, copyReply(t, copyTrace(photoKey()), nil, signedJPEG))
+			}
+			firstFile := h.vars["LPS_RECORDS_KEY"]
+			secondFile, thirdFile := filepath.Join(h.dir, "second.pem"), filepath.Join(h.dir, "third.pem")
+			second, third := newKeyFile(t, secondFile), newKeyFile(t, thirdFile)
+			h.expect(exitOK, "", h.photo, "--for", label)
+			h.expect(exitOK, "", h.file("dog.jpg", append(bytes.Clone(jpeg), 'd')), "--for", "Sam")
+
+			h.store.Rotate(&dies{context.Background(), files}, h.key, second)
+			// One that was stopped has not noted that the first key was replaced.
+			if err := os.RemoveAll(filepath.Join(h.store.Dir, "replaced")); err != nil {
+				t.Fatal(err)
+			}
+			rotate := func(from, to string, exit int, code string) {
+				t.Helper()
+				if got := h.run("records", "rotate", "--key-file", from, "--to-key", to, "--json"); got != exit || errCode(h.json()) != code {
+					t.Fatalf("rotate: exit %d\n%s", got, h.stdout.String())
+				}
+			}
+			late := h.file("cow.jpg", append(bytes.Clone(jpeg), 'c'))
+
+			rotate(firstFile, thirdFile, exitRefused, "record_other_key")
+			refusesReplaced(t, h, late, firstFile)
+			rotate(secondFile, thirdFile, exitOK, "")
+			refusesReplaced(t, h, late, firstFile)
+			if message, _ := failureOf(h.json()); !strings.Contains(message, third.ID()) {
+				t.Errorf("the message does not name the key in use: %q", message)
+			}
+			for _, e := range h.entries() {
+				if _, err := third.OpenTrace(e.Photo, e.Record); err != nil {
+					t.Error("a record does not open with the key in use:", err)
+				}
+			}
+		})
 	}
 }
 

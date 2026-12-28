@@ -424,7 +424,8 @@ code. Keep the old key file, also after a run exits `0`: records saved with Lens
 exports and old backups still need it.
 
 - `record_other_key`: it is sealed to a third key. Run the command again with that key file as
-  `--key-file`.
+  `--key-file`. When this is all that a run left, the old key counts as replaced, and `lps copy`
+  refuses it.
 - `record_does_not_open`, `record_unreadable`: the file is damaged, or it is not where it belongs. Put it
   back from a backup. Then run the command again.
 
