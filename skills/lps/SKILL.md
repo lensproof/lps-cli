@@ -70,7 +70,7 @@ the exit code and `error.code`, never on `error.message`.
 | 3 | No usable API key | Ask the person to run `lps login` in their own terminal. |
 | 4 | The organization cannot sign now | Tell the person; an admin acts. |
 | 5 | The file or request was refused | Report `error.code`; do not retry unchanged. |
-| 6 | No usable answer yet | Rerun the same command later. Leave out `--new-key` and `--new-copy`. |
+| 6 | No usable answer yet | Rerun the same command later. Leave out `--new-key` or `--new-copy` when `error.hint` says so. |
 | 7 | Signing or copying this file again is billed | Ask the person before adding `--new-key`, or `--new-copy` for `lps copy`. |
 | 9 | No Content Credentials in the file | Report it. |
 | 10 | Failure codes present (`--fail-on-failure`) | Report the codes. |
@@ -112,7 +112,7 @@ Branch on `error.code`. Full guide: `lps help troubleshooting`.
 - `missing_api_key`, `unauthorized`, `key_revoked`, `key_expired`: ask the person to run
   `lps login` in their terminal, then `lps status --json`.
 - `needs_terminal`: you ran `lps login`. Ask the person to run it instead.
-- Exit 6, any code: rerun the same command after `error.retryAfterSeconds` seconds if that field is present. Leave out `--new-key` and `--new-copy`: with one of them, the rerun is a new, billed request.
+- Exit 6, any code: rerun the same command after `error.retryAfterSeconds` seconds if that field is present. If `error.hint` says to run it without `--new-key` or `--new-copy`, leave that flag out: with it, the rerun is a new, billed request.
 - `needs_new_key`, `idempotency_key_used`, `idempotency_replay_limit`: exit 7. Ask the person before `--new-key`, or `--new-copy` for `lps copy`; it bills again. With `recordsKeyId`, an earlier copy of that photo was made with another records key, so tell the person that key id first. If the message says that the file was sent with more than one key, ask before `--idempotency-key <key>` too: it bills again if that key was not billed.
 - `idempotency_key_not_honored`: exit 7. A starter workspace ignores `--idempotency-key <key>`; ask the person before signing without it, because that spends a starter signature.
 - `copy_exists`: exit 7. This photo already has a copy for this label. Use that copy, or ask the person before `--new-copy`.

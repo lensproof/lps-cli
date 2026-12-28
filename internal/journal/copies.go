@@ -82,6 +82,13 @@ func (e entry) unasked(other entry, same bool) (found entry, ask bool) {
 	return found, ask
 }
 
+// all gives every key of e as an entry of its own, the one that counts first. As in Others, none has a Copy.
+func (e entry) all() []entry {
+	own := e
+	own.Others, own.Copy, own.KeyID = nil, "", ""
+	return append([]entry{own}, e.Others...)
+}
+
 // before says which of two entries for one copy counts. One that was never billed gives way to one
 // that was sent. Of two that were sent the newer one is what was asked for last, with --new-copy.
 func (e entry) before(other entry) bool {
@@ -176,10 +183,13 @@ func (j *Journal) lockCopies(ctx context.Context) (unlock func(), err error) {
 }
 
 // Found is where the entry of a copy is, or will be, and the keys of the other sent entries of its
-// photo.
+// photo. kept are the sends of the entry itself that count after a new copy is asked for: the last one,
+// the ones before it while each later one waits for its answer, the newest that made a copy, and each one that
+// nobody was asked about beside another send.
 type Found struct {
 	ID     string
 	beside []string
+	kept   []entry
 }
 
 // FindCopy finds c's entry, or gives a new ID when it has none. It holds the journal's lock
@@ -229,7 +239,7 @@ func (j *Journal) FindCopy(ctx context.Context, c Copy, recorded func(copyID str
 		yes := known && open == c.Open
 		same := known && !yes && cmp.Or(bare, open) == plain
 		if err == nil && e.sent() && !yes {
-			for _, o := range append([]entry{e}, e.Others...) {
+			for _, o := range e.all() {
 				found.beside = append(found.beside, o.Key)
 			}
 			if same || !known {
@@ -291,6 +301,23 @@ func (j *Journal) FindCopy(ctx context.Context, c Copy, recorded func(copyID str
 			return found, unlock, question
 		}
 	}
+	own := best.all()
+	sent := slices.Clone(own)
+	for _, n := range beside {
+		sent = append(sent, n.all()...)
+	}
+	newest := slices.IndexFunc(own, func(o entry) bool { return !o.DeliveredAt.IsZero() })
+	waiting := true // for the answer of every newer one: they can all be refused yet
+	for i, o := range own {
+		unasked := slices.ContainsFunc(sent, func(k entry) bool {
+			_, ask := k.unasked(o, false)
+			return ask && k.Key != o.Key
+		})
+		if o.sent() && (waiting || i == newest || unasked) {
+			found.kept = append(found.kept, o)
+		}
+		waiting = waiting && o.ExposedAt.IsZero() && o.DeliveredAt.IsZero()
+	}
 	id := c.Photo + "-" + NewKey()
 	if len(mine) > 0 && mine[0] != c.Open {
 		id, mine = mine[0], mine[1:]
@@ -316,7 +343,8 @@ func (j *Journal) FindCopy(ctx context.Context, c Copy, recorded func(copyID str
 }
 
 // AcquireCopy is Acquire for what FindCopy found. It takes no lock, as its caller still holds the one
-// from FindCopy.
+// from FindCopy. With newKey the new entry keeps the sends that still count. When the API refuses the new
+// copy, the last of them is what a rerun is about, and a rerun of a copy beside this one still knows of them all.
 func (j *Journal) AcquireCopy(found Found, c Copy, newKey bool) (Lease, error) {
 	return j.acquire(found.ID, newKey, func(e *entry) {
 		c.mark(e)
@@ -324,6 +352,12 @@ func (j *Journal) AcquireCopy(found Found, c Copy, newKey bool) (Lease, error) {
 			return // an entry that was beside this one can be one of its Others by now
 		}
 		e.Beside = found.beside // no send of this key counts yet, so FindCopy has asked about these
+		if newKey {
+			e.Others = found.kept
+			for _, o := range found.kept {
+				e.Beside = append(e.Beside, o.Key)
+			}
+		}
 	})
 }
 

@@ -153,7 +153,7 @@ func runSign(ctx context.Context, c *cmd, args []string) (map[string]any, *failu
 		again = dropNewKeyHint
 	}
 	if f != nil {
-		if newKey && f.exit == exitTryLater && j.MaybeSent(id) {
+		if newKey && f.exit == exitTryLater && f.exposed {
 			f.Hint = dropNewKeyHint + stateless
 		}
 		return nil, f
@@ -271,7 +271,7 @@ func forgottenKeyHint(callerKey bool) string {
 	return "This Idempotency-Key may have been billed 23 hours ago or more. The API keeps a key for 24 hours and then bills it as new, so lps stopped. Run lps usage to see what was billed. To send the file anyway, add --new-key. That is billed."
 }
 
-const dropNewKeyHint = "Run the same command again without --new-key. It then sends the same Idempotency-Key; with --new-key it would be a new, billed signature."
+const dropNewKeyHint = "Run the same command again without --new-key. It then uses the Idempotency-Key that lps saved; with --new-key it would be a new, billed signature."
 
 // rerunHint is what to do after an answer that may have been billed was lost.
 const rerunHint = "Run the same command again, unchanged. It sends the same Idempotency-Key, so for an approved organization a billed signature is replayed without a second charge. A starter workspace bills every request."
@@ -456,6 +456,7 @@ func (c *cmd) sendBilled(ctx context.Context, client api.Client, j *journal.Jour
 		}
 		failure := apiFailure(apiErr, ctx)
 		exposed = exposed || maybeAdmitted(apiErr)
+		failure.exposed = exposed
 		if j != nil {
 			j.Outcome(id, idemKey, exposed)
 		}

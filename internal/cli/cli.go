@@ -112,7 +112,7 @@ var exitTable = []struct {
 	{exitAuth, "No usable API key", "Ask the person to run `lps login` in their own terminal."},
 	{exitAccount, "The organization cannot sign now", "Tell the person; an admin acts."},
 	{exitRefused, "The file or request was refused", "Report `error.code`; do not retry unchanged."},
-	{exitTryLater, "No usable answer yet", "Rerun the same command later. Leave out `--new-key` and `--new-copy`."},
+	{exitTryLater, "No usable answer yet", "Rerun the same command later. Leave out `--new-key` or `--new-copy` when `error.hint` says so."},
 	{exitNeedsNewKey, "Signing or copying this file again is billed", "Ask the person before adding `--new-key`, or `--new-copy` for `lps copy`."},
 	{exitNoCredentials, "No Content Credentials in the file", "Report it."},
 	{exitValidationFailures, "Failure codes present (`--fail-on-failure`)", "Report the codes."},
@@ -159,6 +159,7 @@ type failure struct {
 	RetryAfter  *int   `json:"retryAfterSeconds,omitempty"`
 	Attempts    int    `json:"attempts,omitempty"`
 	PreviousKey string `json:"previousIdempotencyKey,omitempty"`
+	exposed     bool   // a send of this run may have been billed
 }
 
 func fail(exit int, code, message string) *failure {

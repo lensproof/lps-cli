@@ -131,9 +131,10 @@ type entry struct {
 	CopyID    string    `json:"copyId,omitempty"` // of the copy that was delivered
 	TouchedAt time.Time `json:"touchedAt"`
 	// Others are sent entries with other keys that gave way to this one, the one that counts first.
+	// --new-copy keeps only those that Found.kept names.
 	// They have no Copy, which is the same as here.
 	Others []entry `json:"others,omitempty"`
-	// Beside are the keys of the other sent entries of the same photo that were there when this key was
+	// Beside are the keys of the other sends of the same photo that were there when this key was
 	// first sent. lps saw them, and asked about each one that it could not tell from this copy,
 	// unless a record is kept of it, which says who it is for.
 	Beside []string `json:"beside,omitempty"`

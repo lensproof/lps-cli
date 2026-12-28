@@ -195,6 +195,97 @@ func TestCopyAsksWhenTwoVersionsMadeItInTwoWays(t *testing.T) {
 	}
 }
 
+// --new-copy for one of the two commands gives up a key that may be billed. The other command must not send
+// its own key as if there were only that one.
+func TestTheOtherCommandStillAsksAfterANewCopy(t *testing.T) {
+	lost := reply{body: signedJPEG}
+	h := newCopyHarness(t)
+	key := photoKey()
+	h.copies(lost, lost, lost)
+	was, state := h.oldAndNewState()
+	newer := []string{h.photo, "--for", label}
+	older := append(slices.Clone(newer), "--photo-key-from", h.recordOf(key))
+	h.vars["LPS_STATE_DIR"] = was
+	h.expect(exitTryLater, "unexpected_response", older...)
+	h.vars["LPS_STATE_DIR"] = state
+	h.expect(exitTryLater, "unexpected_response", newer...)
+	delete(h.vars, "LPS_STATE_DIR")
+	h.expect(exitTryLater, "unexpected_response", append(slices.Clone(newer), "--new-copy")...)
+	h.expect(exitNeedsNewKey, "needs_new_key", older...)
+	if n := len(h.photosSent()); n != 3 {
+		t.Errorf("%d copies were sent, want only the three from before", n)
+	}
+}
+
+// The copy that --new-copy made is still there after another --new-copy was refused. lps must name it, and
+// not ask the user to pay for one more because of the send before it.
+func TestARefusedNewCopyStillNamesTheOneThatWasMade(t *testing.T) {
+	lost := reply{body: signedJPEG}
+	h := newCopyHarness(t)
+	key := photoKey()
+	h.copies(lost, lost, sameKeyReplies(t, key, 1)[0], reply{status: 402, code: "credit_limit_reached"})
+	was, state := h.oldAndNewState()
+	plain := []string{h.photo, "--for", label}
+	again := append(slices.Clone(plain), "--new-copy")
+	h.vars["LPS_STATE_DIR"] = was
+	h.expect(exitTryLater, "unexpected_response", append(slices.Clone(plain), "--photo-key-from", h.recordOf(key))...)
+	h.vars["LPS_STATE_DIR"] = state
+	h.expect(exitTryLater, "unexpected_response", plain...)
+	delete(h.vars, "LPS_STATE_DIR")
+	h.expect(exitOK, "", again...)
+	h.stdout.Reset()
+	if exit := h.run(append([]string{"copy", "--json"}, again...)...); exit == exitOK || errCode(h.json()) != "credit_limit_reached" {
+		t.Fatalf("exit %d %v, want the refusal", exit, h.json())
+	}
+	h.expect(exitNeedsNewKey, "copy_exists", plain...)
+	if n := len(h.photosSent()); n != 4 {
+		t.Errorf("%d copies were sent, want only the four from before", n)
+	}
+}
+
+// When the API refuses --new-copy, only the send before it may be billed. A rerun without the flag gets
+// that one, so the hint must not say that it sends the key that was refused.
+func TestARefusedNewCopyIsNotTakenForTheLostOne(t *testing.T) {
+	h := newCopyHarness(t)
+	h.copies(reply{body: signedJPEG}, reply{status: 503, code: "server_busy", headers: map[string]string{"Retry-After": "600"}}, sameKeyReplies(t, photoKey(), 1)[0])
+	plain := []string{h.photo, "--for", label}
+	h.expect(exitTryLater, "unexpected_response", plain...)
+	m := h.expect(exitTryLater, "server_busy", append(slices.Clone(plain), "--new-copy")...)
+	if _, hint := failureOf(m); strings.Contains(hint, "without --new-copy") {
+		t.Errorf("hint %q, but nothing was sent with the new key", hint)
+	}
+	h.expect(exitOK, "", plain...)
+	if sent := h.photosSent(); len(sent) != 3 || sent[0] != sent[2] {
+		t.Errorf("sent %v, want the first key again", sent)
+	}
+}
+
+// Two runs with --new-copy or --new-key overlap, and both answers are lost. The entry has the key of the
+// later one, but the first may be billed too, so its rerun must not make a third.
+func TestARunWhoseAnswerIsLostDropsTheFlagBesideAnother(t *testing.T) {
+	for what, first := range map[string]reply{"copy": sameKeyReplies(t, photoKey(), 1)[0], "sign": {body: signedJPEG}} {
+		t.Run(what, func(t *testing.T) {
+			h := newCopyHarness(t, first)
+			args, flag := []string{what, h.photo, "--json"}, "--new-key"
+			if what == "copy" {
+				args, flag = append(args, "--for", label), "--new-copy"
+			}
+			if exit := h.run(args...); exit != exitOK {
+				t.Fatal(exit, h.stdout.String())
+			}
+			h.stdout.Reset()
+			args = append(args, "-o", filepath.Join(h.dir, "again.jpg"), flag)
+			h.api.answer = func(got) reply { return reply{status: 500, code: "internal_error"} }
+			other := &harness{t: t, dir: h.dir, state: h.state, vars: h.vars, now: h.now}
+			h.api.before = func() { other.run(args...) }
+			h.run(args...)
+			if _, hint := failureOf(h.json()); !strings.Contains(hint, "without "+flag) {
+				t.Errorf("hint %q, but with the flag the rerun makes one more", hint)
+			}
+		})
+	}
+}
+
 // The record of a copy is kept before its photo is written. When that fails, the record says that there
 // is a copy, and the question must not tell anyone to use a file that is not there.
 func TestTheQuestionDoesNotNameACopyThatWasNotWritten(t *testing.T) {

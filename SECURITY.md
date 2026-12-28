@@ -26,7 +26,8 @@
   someone who has the exact photo can see that copies of it were made. An entry holds the
   Idempotency-Key, when it was sent, whether it was delivered, the copy's id and the output
   path, unsealed. A copy's entry also lists the Idempotency-Keys of the other copies of that
-  photo that were sent before it, whoever they are for. A copy's path holds the photo's file
+  photo that were sent before it, whoever they are for. After `--new-copy` it can still hold the
+  key, times, copy's id and output path of a copy that it replaced. A copy's path holds the photo's file
   name unless you chose another with `--output`, so do not put who the copy is for in that
   path if it matters to you. Which copy the entry is for, and so who it is for, is sealed to
   your records key. With `--plain-record` it is a SHA-256 instead, which someone who has the

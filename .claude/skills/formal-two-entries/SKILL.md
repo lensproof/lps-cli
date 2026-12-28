@@ -42,7 +42,7 @@ scripts/formal-verify.sh --sync TwoEntries
 ## Run
 
 ```bash
-scripts/formal-verify.sh TwoEntries                      # one to two minutes
+scripts/formal-verify.sh TwoEntries                      # about ten minutes
 scripts/formal-verify.sh --run docs/formal-verification/models/TwoEntries/TwoEntries.tla \
   docs/formal-verification/models/TwoEntries/TwoEntries.cfg    # one configuration
 ```
@@ -50,14 +50,14 @@ scripts/formal-verify.sh --run docs/formal-verification/models/TwoEntries/TwoEnt
 | Report line | Meaning |
 |---|---|
 | `PASS TwoEntries` | With and without `--photo-key-from`, the model of the code keeps every property. |
-| `PASS TwoEntries/env-...` | The same with two records keys, with `--plain-record`, and with a copy for someone else. |
+| `PASS TwoEntries/env-...` | The same with two records keys, with `--plain-record`, with a copy for someone else, and with two runs of this lps at a time. |
 | `CAUGHT` | A mutant breaks its property, as it must. |
-| `FINDING` | The open defect below is still there. |
 | `FAIL`, `MISSED` | A problem. Read the path before you change anything. |
 
-## The open finding
+## The bug this model found
 
-`--new-copy` replaces the entry of its own command, and lps forgets the key that was in it. The other command does not know:
+In lps v0.7.3, `--new-copy` replaced the entry of its own command, and lps forgot the key that was in it. The other command did
+not know:
 
 1. An old lps makes the copy with `--photo-key-from`. At the same time this lps makes it without. Neither sees the other's
    entry. The first request never arrives. The second is billed, and its answer is lost.
@@ -66,18 +66,30 @@ scripts/formal-verify.sh --run docs/formal-verification/models/TwoEntries/TwoEnt
 3. The command with `--photo-key-from` runs again. The only other entry lists its key, so lps does not ask. The API does not
    know that key and bills it.
 
-The user agreed to one more copy, and pays for one more than that. `finding-given-up-key` shows it with `GivenUpKeyCounts`.
-`TestALostCopyBesideOneThatNobodyWasAskedAboutIsAskedAbout` takes the same steps, and expects the send of step 3. A fix has to change that
-test too. When it is fixed, follow "Configurations" in the shared rules.
+Now `--new-copy` puts the replaced keys that still count in `Others` of the new entry (`Found.kept`): the last send, the ones
+before it for as long as every later one waits for its answer, the newest one that made a copy, and each one that nobody was asked
+about beside another send. The rest is dropped, so an entry does not grow with every copy. When the API refuses the new copy,
+`Journal.update` brings the last send back, and a rerun is about that one. `mutant-new-copy-forgets` is the old behavior. The Go tests are `TestNewCopyDoesNotForgetAKeyThatNobodyWasAskedAbout` and
+`TestARefusedNewCopyChangesNothing`.
+
+The first version of that rule kept only the last send. Two runs with `--new-copy` that overlapped, and that the API refused
+both, then left nothing of the billed send before them. The model did not show it, because one run of this lps was in it, and because
+a refused `--new-copy` still counted as an agreement to pay. `env-two-runs` and `mutant-waiting-key-forgotten` have both.
+
+`TestAnySequenceOfCopiesKeepsThePromises` in `internal/journal/sequences_test.go` checks the same properties on the code, with
+random sequences, rotations and pauses of a day. After a change to `copies.go`, run more of them. A failure prints its steps:
+
+```bash
+LPS_SEQUENCES=1-10000 go test ./internal/journal -run AnySequence -parallel 32
+```
 
 ## Properties
 
 | Property | Rule | Harm if it breaks |
 |---|---|---|
-| `NoSecondBill` | A run without `--new-copy` that starts after a copy for this person was billed is not billed for another key that an entry still has beside it, unless the user agreed to one of the two with `--new-copy`. | The copy is billed twice, and nothing asked. |
+| `NoSecondBill` | A run without `--new-copy` that starts after a copy for this person was billed is not billed for another key, unless the user agreed to pay for both with a `--new-copy` that the API did not refuse. | The copy is billed twice, and nothing asked. |
 | `FreeRerunIsKept` | lps asks about two keys only when neither was first sent in sight of the other. | A free rerun is refused, and the user pays again for a copy that they have paid for. |
-| `MadeCopyIsNamed` | When an entry says that the same copy is there, and lps has not asked about it, lps names it and does not ask. | The user pays for a copy that they have. |
-| `GivenUpKeyCounts` | `NoSecondBill` for a billed key whose entry `--new-copy` has replaced. Broken: see the open finding. | The copy is billed once more than the user agreed to. |
+| `MadeCopyIsNamed` | When an entry says that the same copy is there, and lps has not asked about it, lps names it, and does not ask or send an older key. A later `--new-copy` does not change that. | The user pays for a copy that they have. |
 
 ## Behavior constants
 
@@ -95,6 +107,12 @@ Each constant is one guard in the code. It is `TRUE` in the configurations that 
 | `ListHasAll` | `Beside` has the entries for other people too. | `list-leaves-out-others` |
 | `ListHasEveryKey` | `Beside` has every key of an entry. | `list-first-key-only` |
 | `MadeOneFirst` | A copy that is there is named before any question. | `question-before-copy` |
+| `LastOneStays` | `--new-copy` keeps the send that counted before it. | `last-key-forgotten` |
+| `WaitingStay` | And when that one has no answer yet, the ones before it too. | `waiting-key-forgotten`, with two runs at a time |
+| `UnaskedStay` | And each one that nobody was asked about beside another send. | `unasked-key-forgotten` |
+| `MadeOneStays` | And the newest one that made a copy. | `made-copy-forgotten`, which needs four keys |
+
+`new-copy-forgets` turns off the last four, which is lps v0.7.3.
 
 `AcquireCopy` also renews the list of a key that was only refused so far. No property fails without that, because `hasLabel` stops
 such a run first. `TestAKeyThatWasRefusedKnowsWhatWasThereWhenItIsSent` checks it in the journal alone.
@@ -128,10 +146,14 @@ After many changes that did not run this, use `/pstack:maintain-formal-verificat
 
 A pass holds for the modeled steps and bounds. It does not replace the Go tests.
 
-- Two commands at a time, three keys, one start of the old lps, and one run of this lps at a time beside it. This lps can start as
+- Two commands at a time, three keys, one start of the old lps, and one run of this lps at a time beside it. `env-two-runs` has two, without the old lps and with one command. This lps can start as
   often as it likes until the keys run out. A run that waits for its answer and a run that was killed leave the same entry.
 - An old lps that runs again after this one has moved its entries cannot see them, so it can bill a copy again. `FolderMove` has
   that limit too. Two runs that send at the same moment can both be billed.
+- Some paths need four keys. After a change to `FindCopy`, `AcquireCopy` or `Journal.update`, also run `TwoEntries.cfg` with
+  `MaxKeys = 4`. That takes about ten minutes.
+- When a third `--new-copy` starts while the first one still waits and the second one's answer is lost, lps can forget the
+  first one's outcome. Its copy and its record are there, and the user asked for each of them.
 - The move of the old entries is one step here. `FolderMove` has its steps, and `MarkedCopy` has the records, the files and two runs for one entry.
 - Every copy that was made has its record. After `lps records delete`, an entry that does not open can count as one that may be the same copy.
 - Entries that lps v0.7.0 to v0.7.2 wrote have no list. lps can ask about them once more.

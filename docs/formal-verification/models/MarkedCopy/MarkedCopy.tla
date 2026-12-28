@@ -9,7 +9,7 @@
 (* Code map (function names, because line numbers go stale):               *)
 (*   ent[l]            the journal entry of the copy for l: its key, sent  *)
 (*                     = "no", "maybe" (pending or exposed), done = Once   *)
-(*                     and DeliveredAt                                     *)
+(*                     and DeliveredAt, rest = Others                      *)
 (*   made[c]           copy c as the API made it: for whom, with which     *)
 (*                     photo key, and which of its parts are on disk       *)
 (*   index             the photo keys that Store.Lookup finds for the file *)
@@ -29,7 +29,7 @@
 (*   JournalForgets    Journal.prune, 30 days after a delivery             *)
 (* The store lock that keeps lps records rotate out is in RecordsRotation. *)
 (***************************************************************************)
-EXTENDS Integers, FiniteSets
+EXTENDS Integers, FiniteSets, Sequences
 
 CONSTANTS
   Runs, Labels, MaxStarts, MaxKeys, MaxCopies, MaxCrashes,
@@ -45,7 +45,7 @@ CONSTANTS
 VARIABLES ent, minted, made, copies, index, charges, replayed, asks, ws, run, photoLock, starts, crashes
 vars == <<ent, minted, made, copies, index, charges, replayed, asks, ws, run, photoLock, starts, crashes>>
 
-NoEntry == [key |-> 0, sent |-> "no", done |-> FALSE]
+NoEntry == [key |-> 0, sent |-> "no", done |-> FALSE, rest |-> <<>>]
 NoCopy == [for |-> "", pk |-> 0, record |-> FALSE, label |-> FALSE, photo |-> FALSE]
 Off == [pc |-> "off", for |-> "", new |-> FALSE, pk |-> 0, key |-> 0, exposed |-> FALSE, copy |-> 0]
 Keys == 1..MaxKeys
@@ -85,9 +85,15 @@ Choice(r) ==
     [] e.done -> 0
     [] e.key = 0 -> minted + 1
     [] OTHER -> e.key
+\* Found.kept, for a copy with one entry: the last send, and the newest one that made a copy. The code keeps more, and TwoEntries has the whole rule.
+Kept(e) ==
+  LET all == <<[e EXCEPT !.rest = <<>>]>> \o e.rest
+      done == SelectSeq(all, LAMBDA o : o.done)
+  IN SelectSeq(all, LAMBDA o : o.sent = "maybe" /\ (o.key = e.key \/ (done # <<>> /\ o.key = done[1].key)))
 Saves(r, key, exposed) ==
   /\ key \in Keys /\ minted' = IF key > minted THEN key ELSE minted
-  /\ ent' = [ent EXCEPT ![Me(r)] = [key |-> key, sent |-> "maybe", done |-> FALSE]]
+  /\ ent' = [ent EXCEPT ![Me(r)] = [key |-> key, sent |-> "maybe", done |-> FALSE,
+                                     rest |-> IF run[r].new THEN Kept(@) ELSE IF key = @.key THEN @.rest ELSE <<>>]]
   /\ Set(r, [run[r] EXCEPT !.pc = IF exposed THEN "ask" ELSE "send", !.key = key, !.exposed = exposed])
 FindsCopy(r) ==
   LET key == Choice(r) exposed == key = ent[Me(r)].key /\ ent[Me(r)].sent = "maybe" IN
@@ -107,9 +113,15 @@ AsksWorkspace(r) ==
   /\ IF ws = "approved" \/ ~WorkspaceAskedFirst THEN Go(r, "send") /\ UNCHANGED photoLock ELSE End(r)
   /\ UNCHANGED <<ent, minted, made, copies, index, charges, replayed, asks, ws, starts, crashes>>
 
-\* What Outcome and DeliveredCopy record, on the entry that still holds the run's key.
+\* Journal.update, for Outcome and DeliveredCopy, on the entry that still holds the run's key. After a refusal the send
+\* before it counts again.
 Outcome(r, sent, done) ==
-  ent' = IF ent[Me(r)].key = run[r].key THEN [ent EXCEPT ![Me(r)] = [@ EXCEPT !.sent = sent, !.done = done]] ELSE ent
+  LET k == run[r].key
+      Change(o) == IF o.key = k THEN [o EXCEPT !.sent = sent, !.done = done] ELSE o
+      e == Change(ent[Me(r)])
+      rest == SelectSeq([i \in DOMAIN e.rest |-> Change(e.rest[i])], LAMBDA o : o.sent = "maybe")
+  IN ent' = [ent EXCEPT ![Me(r)] = IF e.sent = "no" /\ rest # <<>> THEN [Head(rest) EXCEPT !.rest = Tail(rest)]
+                                   ELSE [e EXCEPT !.rest = rest]]
 Admits(k) ==
   /\ ~(ws = "approved" /\ k \in replayed)
   /\ IF ws = "approved" /\ charges[k] > 0 THEN replayed' = replayed \cup {k} /\ UNCHANGED charges

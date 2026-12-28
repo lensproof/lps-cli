@@ -84,8 +84,9 @@ service is busy. Run the **same command** again, unchanged, after the time it gi
 approved organization this is free: lps keeps the request's Idempotency-Key for 23 hours, so
 a rerun replays the first signature instead of billing a new one.
 
-There is one exception. If the command had `--new-key` or `--new-copy`, leave that flag out of the
-rerun. With it, the rerun makes a new key, which is a new, billed request.
+There is one exception. If the command had `--new-key` or `--new-copy` and the hint says to run it
+without that flag, leave the flag out. With it, the rerun makes a new key, which is a new, billed
+request. When the hint does not say so, this request was not billed, so keep the flag.
 
 If you run `lps sign` from a different computer or a fresh container, add the
 `--idempotency-key <key>` that the failed run printed. With your own key, lps first asks
@@ -133,6 +134,13 @@ When the answer to `--new-copy` is lost, run the command again without `--new-co
 key and does not ask about the same entries again. But when you have made the copy once more since, with
 or without `--photo-key-from`, it says `copy_exists` and names that copy or its file. An entry that lps
 v0.7.2 or earlier wrote can ask once more.
+
+When the API refuses `--new-copy`, nothing was made. Without `--new-copy`, the command is again about the
+copy from before. Run it with `--new-copy` again for a new one.
+
+`--new-copy` answers the question for the command that you add it to. The other of the two commands can
+still ask, because its key may never have been billed. Use the copy that `--new-copy` made. Add
+`--new-copy` to the other command too only if you want one more copy and mean to pay for it.
 
 `lps copy` also says `needs_new_key` when it finds an entry for a copy of the same photo and cannot
 tell who that copy was for, or when the copy may have been billed already. Nothing is sent.

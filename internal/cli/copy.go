@@ -215,8 +215,8 @@ func runCopy(ctx context.Context, c *cmd, args []string) (map[string]any, *failu
 	res, f := c.sendBilled(ctx, *client, j, id, api.Request{Method: "POST", Path: "/v1/copies", Body: data, Header: header}, lease.Exposed, cmp.Or(lease.ExposedAt, keyTaken), false, "")
 	if f != nil {
 		f.Hint = strings.ReplaceAll(f.Hint, "--new-key", "--new-copy")
-		if cf.newCopy && f.exit == exitTryLater && j.MaybeSent(id) {
-			f.Hint = "Run the same command again without --new-copy. It then sends the same Idempotency-Key; with --new-copy it would be a new, billed copy."
+		if cf.newCopy && f.exit == exitTryLater && f.exposed {
+			f.Hint = "Run the same command again without --new-copy. It then uses the Idempotency-Key that lps saved; with --new-copy it would be a new, billed copy."
 		}
 		if f.Code == "photo_not_markable" {
 			f.Hint = "Try once more: each copy gets a new mark. A starter workspace needs --new-copy for that."
@@ -227,7 +227,7 @@ func runCopy(ctx context.Context, c *cmd, args []string) (map[string]any, *failu
 	// With --new-copy, the same command again is a new copy, so the rerun has to drop it.
 	again := "run the same command again. It sends the same Idempotency-Key."
 	if cf.newCopy {
-		again = "run the same command again without --new-copy. It then sends the same Idempotency-Key; with --new-copy it would be a new, billed copy."
+		again = "run the same command again without --new-copy. It then uses the Idempotency-Key that lps saved; with --new-copy it would be a new, billed copy."
 	}
 	answer, got, ok := readCopyAnswer(res)
 	if !ok {

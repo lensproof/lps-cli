@@ -309,8 +309,8 @@ off color only; the progress line stays.
   Branch on `exitCode` and `error.code`. Never parse `error.message`.
 - `lps help agents` prints the agent guide, which is also `skills/lps/SKILL.md`. A test keeps
   it in step with the binary.
-- Exit `6` means "run the same command again later". Leave out `--new-key` and `--new-copy` then:
-  with one of them, the rerun is a new, billed request. Exit `7` means signing or copying the file
+- Exit `6` means "run the same command again later". When the hint says to leave out `--new-key` or
+  `--new-copy`, do so: with it, the rerun is a new, billed request. Exit `7` means signing or copying the file
   again would be billed, so ask the person before you pass `--new-key` or `--new-copy`.
 - Exit `11` is an unconfirmed lead from `lps trace`, and `12` means it found no mark. Neither is a
   match. Report a match as "this copy", never as "this person leaked it".
