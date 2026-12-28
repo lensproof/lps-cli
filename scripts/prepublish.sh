@@ -9,7 +9,7 @@ report() { if [ -n "$2" ]; then echo "prepublish: $1" >&2; echo "$2" >&2; bad=1;
 # A new public document is a decision, so it has to be added here.
 flows='sign-a-file|make-a-marked-copy|move-to-a-new-key|trace-a-picture'
 allowed='^(AGENTS|CLAUDE|README|RELEASING|SECURITY|TROUBLESHOOTING)\.md$|^skills/lps/SKILL\.md$'
-allowed+='|^\.claude/skills/(formal-(signing-key|marked-copy|records-rotation|records-import|folder-move)|verify-lps)/SKILL\.md$'
+allowed+='|^\.claude/skills/(formal-(signing-key|marked-copy|records-rotation|records-import|folder-move|two-entries)|verify-lps)/SKILL\.md$'
 allowed+="|^\.claude/skills/verify-lps/features/(README|sign-a-file|make-a-marked-copy|trace-a-picture)\.md\$"
 allowed+="|^docs/formal-verification/(README|statecharts/(README|($flows)/report))\.md\$"
 report "documents not on the public list" "$(git ls-files '*.md' | grep -vE "$allowed" || true)"

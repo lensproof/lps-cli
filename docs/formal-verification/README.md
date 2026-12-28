@@ -11,6 +11,7 @@ when to run it, what it covers and what it leaves out.
 | [`RecordsRotation`](models/RecordsRotation/RecordsRotation.tla) | [`formal-records-rotation`](../../.claude/skills/formal-records-rotation/SKILL.md) | `EveryFileIsWhole`, `BilledCopyIsKept`, `NewKeyOpensAll`, `NewKeyOpensEntry`, `DoneIsTrue`, `RerunSucceeds` |
 | [`RecordsImport`](models/RecordsImport/RecordsImport.tla) | [`formal-records-import`](../../.claude/skills/formal-records-import/SKILL.md) | `CopyHasItsOwnPicture`, `PersonStays`, `LabelHasRecord`, `SaysWhatIsKept` |
 | [`FolderMove`](models/FolderMove/FolderMove.tla) | [`formal-folder-move`](../../.claude/skills/formal-folder-move/SKILL.md) | `BilledFileIsKnown`, `NewRunFindsKey`, `KeyIsChargedOnce`, `NoSecondBill`, `LastSentIsKept`, `MoveIsComplete`, `OldCopyKeepsKey` |
+| [`TwoEntries`](models/TwoEntries/TwoEntries.tla) | [`formal-two-entries`](../../.claude/skills/formal-two-entries/SKILL.md) | `NoSecondBill`, `FreeRerunIsKept`, `MadeCopyIsNamed`, and `GivenUpKeyCounts`, which is an open finding |
 
 `lps trace` and `lps login` have no model. A trace changes nothing on disk, and login has one saved key. `lps records
 save` and `delete --remote` have none either: they send whole records in order, and the API keeps the state.
@@ -36,6 +37,7 @@ Exit 0: all as expected. Exit 1: a `FAIL` or `MISSED`. Exit 3: only `STALE`. Exi
 | File | What it is | TLC must report |
 |---|---|---|
 | `<Model>.cfg` | The code as it is | no violation (`PASS`) |
+| `<Model>.env-*.cfg` | The same code in another setting | no violation (`PASS`) |
 | `<Model>.mutant-*.cfg` | One guard removed | a violation (`CAUGHT`) |
 | `<Model>.mutant-limit-*.cfg` | A limit that the code accepts and says why | a violation (`CAUGHT`) |
 | `<Model>.finding-*.cfg` | An open defect | a violation (`FINDING`) |
@@ -58,6 +60,8 @@ When a finding is fixed, make its guard a constant that is `TRUE` in `<Model>.cf
 
 | Model | Finding | State |
 |---|---|---|
+| TwoEntries | After an old lps and this one made one copy in two ways at the same time and both were lost, `--new-copy` for one of them makes lps forget a key that may be billed. The other command then sends its key without a question (`finding-given-up-key`) | open |
+| TwoEntries | When a copy may have been lost and another entry could be the same copy, the next run sent its key without a question, and the copy could be billed twice | fixed after v0.7.2, `other-entry-not-asked` |
 | FolderMove | When an entry held two sent keys and the newer send had never arrived, the next run sent the newer key without a question, and the file could be billed twice | fixed after v0.7.1, `two-keys-not-asked` |
 | FolderMove | When the old folder and the state folder both had a sent entry for a file, the older one gave way with what only it knew. A billed key could then count as never billed, when v0.6.0 and v0.7.0 had the same file at the same time | fixed after v0.7.0, `merge-forgets-send` and `other-stays-behind` |
 | RecordsRotation | A copy made with the old key after rotate had ended kept its record under the old key (`mutant-old-key-after-rotate`) | fixed 2026-12-28 |
