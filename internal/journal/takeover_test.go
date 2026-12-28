@@ -16,6 +16,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -95,10 +96,13 @@ func TestTakeOverFinishesOneThatWasStopped(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.now = c.now.Add(time.Minute)
-	a = acquire(t, old, "a")
+	again := acquire(t, old, "a")
 	takeOver(t, j, was)
-	if got := acquire(t, j, "a"); got.Key != a.Key {
-		t.Error("a has another key")
+	// Both sends of a may be billed, and the newer key goes first.
+	_, err := j.Acquire(context.Background(), "a", false)
+	var nk *NeedsNewKeyError
+	if !errors.As(err, &nk) || !slices.Equal(nk.Fresh, []string{again.Key, a.Key}) {
+		t.Errorf("%+v, want a question about %s and %s", err, again.Key, a.Key)
 	}
 	if got := acquire(t, j, "b"); got.Key != b.Key {
 		t.Error("b has another key")

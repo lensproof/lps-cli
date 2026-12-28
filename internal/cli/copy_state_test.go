@@ -117,6 +117,26 @@ func TestCopyGoesOnFromAnEntryOfAnEarlierVersion(t *testing.T) {
 	}
 }
 
+// A copy has no --idempotency-key, so the question must not name it.
+func TestCopyAsksWhenTwoOfItsKeysMayBeBilled(t *testing.T) {
+	h := newCopyHarness(t, copyReply(t, copyTrace(photoKey()), nil, signedJPEG))
+	at := h.now.UTC().Format("2006-01-02T15:04:05Z")
+	if err := os.MkdirAll(h.state, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sent := func(key string) string {
+		return `"idempotencyKey":"` + key + `","exposedAt":"` + at + `","touchedAt":"` + at + `"`
+	}
+	if err := os.WriteFile(filepath.Join(h.state, h.guess(label)+".json"), []byte(`{`+sent("newer")+`,"others":[{`+sent("older")+`}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	message, hint := failureOf(h.expect(exitNeedsNewKey, "needs_new_key", h.photo, "--for", label))
+	if !strings.Contains(message, "more than one Idempotency-Key") || !strings.Contains(message, "Nothing was sent") || !strings.Contains(hint, "--new-copy. That is billed") || strings.Contains(hint, "--idempotency-key") || len(h.photosSent()) != 0 {
+		t.Errorf("%q %q, %d photos sent", message, hint, len(h.photosSent()))
+	}
+	h.expect(exitOK, "", h.photo, "--for", label, "--new-copy")
+}
+
 // With another records key, lps cannot tell who an entry is for. It must not guess.
 func TestCopyAsksWhenAnEntryWasMadeWithAnotherRecordsKey(t *testing.T) {
 	lost := reply{body: signedJPEG}

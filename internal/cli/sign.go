@@ -299,6 +299,15 @@ func needsNewKey(nk *journal.NeedsNewKeyError) *failure {
 	case nk.Delivered:
 		f.Message = fmt.Sprintf("This file was already signed and written to %s. Signing it again is billed.", nk.Output)
 		f.Hint = "Use the file already written. If you mean to sign it again, add --new-key."
+		if len(nk.Fresh) > 0 {
+			f.Hint = "Use the file already written. If it is gone, --idempotency-key " + nk.Fresh[0] + " is a free replay for an approved organization, once and within 24 hours of the billed request. --new-key signs it again with a new key, and that is billed."
+		}
+	case nk.TwoKeys:
+		f.Message = "Signing this file again could be billed a second time: " + nk.Error() + ". Nothing was sent."
+		f.Hint = "Run lps usage to see how much was billed. To sign it again, add --new-key. That is billed."
+		if len(nk.Fresh) > 0 {
+			f.Hint = "Run lps usage to see how much was billed. It does not say for which key. --idempotency-key with a key that was billed is a free replay for an approved organization, once and within 24 hours. With a key that was not billed, it is a new, billed signature. The keys, the newest first: " + strings.Join(nk.Fresh, ", ") + ". --new-key signs again with a new key, and that is billed."
+		}
 	case nk.Starter:
 		f.Hint = "Run lps usage to see whether a starter signature was spent. If you mean to sign it again, add --new-key."
 	default:

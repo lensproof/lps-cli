@@ -8,6 +8,8 @@ package cli
 //   - lps waits for another run longer than --timeout.
 //   - The --timeout runs out before anything is sent, and the file counts as sent.
 //   - LPS_STATE_DIR is set, and lps still touches the default folders.
+//   - An earlier lps and this one both lost an answer for a file, and the next run bills it again
+//     without asking, or asks and does not say how to get the file for free.
 
 import (
 	"os"
@@ -17,6 +19,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/lensproof/lps-cli/internal/journal"
 )
 
 func TestStateDir(t *testing.T) {
@@ -69,6 +73,78 @@ func TestAnUpdateKeepsTheKeyOfALostAnswer(t *testing.T) {
 	}
 	if _, err := os.Stat(was); !os.IsNotExist(err) {
 		t.Errorf("the old folder: %v", err)
+	}
+}
+
+func TestAFileSentByTwoVersionsIsAskedAbout(t *testing.T) {
+	h, a, photo, _, older := updated(t, append(lostAnswer()[2:], reply{body: signedJPEG})...)
+	// This lps had begun before the entry of the earlier one was there to be moved.
+	home := h.vars["HOME"]
+	h.vars["LPS_STATE_DIR"] = filepath.Join(home, ".local", "state", "lps")
+	if runtime.GOOS == "darwin" {
+		h.vars["LPS_STATE_DIR"] = filepath.Join(home, "Library", "Application Support", "lps", "state")
+	}
+	h.now = h.now.Add(time.Second)
+	if code := h.run("sign", photo, "--json"); code != exitTryLater {
+		t.Fatalf("exit %d %s", code, h.stdout.String())
+	}
+	delete(h.vars, "LPS_STATE_DIR")
+	keys := signKeys(a)
+	newer := keys[len(keys)-1]
+	if newer == older {
+		t.Fatal("want two keys")
+	}
+	code := h.run("sign", photo, "--json")
+	if got := signKeys(a); code != exitNeedsNewKey || errCode(h.json()) != "needs_new_key" || len(got) != len(keys) {
+		t.Fatalf("exit %d, %d sends %s", code, len(got)-len(keys), h.stdout.String())
+	}
+	message, hint := failureOf(h.json())
+	if !strings.Contains(message, "more than one Idempotency-Key") || !strings.Contains(message, "Nothing was sent") {
+		t.Errorf("message = %q", message)
+	}
+	for _, want := range []string{newer + ", " + older, "--idempotency-key", "--new-key", "lps usage"} {
+		if !strings.Contains(hint, want) {
+			t.Errorf("the hint does not have %q: %q", want, hint)
+		}
+	}
+	if code := h.run("sign", photo, "--json", "--idempotency-key", older); code != exitOK {
+		t.Fatalf("exit %d %s", code, h.stdout.String())
+	}
+	if got := signKeys(a); got[len(got)-1] != older {
+		t.Errorf("sent key %q, want %q", got[len(got)-1], older)
+	}
+	// A day later no key is free any more.
+	h.now = h.now.Add(24 * time.Hour)
+	if code := h.run("sign", photo, "--json"); code != exitNeedsNewKey {
+		t.Fatalf("exit %d %s", code, h.stdout.String())
+	}
+	if _, hint := failureOf(h.json()); strings.Contains(hint, "--idempotency-key") || !strings.Contains(hint, "--new-key") {
+		t.Errorf("hint = %q", hint)
+	}
+}
+
+// The older key was delivered, and its file can be gone by now.
+func TestALostSendBesideASignedFileOffersItsFreeReplay(t *testing.T) {
+	a := newAPI(t)
+	h := newHarness(t, a)
+	photo := h.file("a.jpg", jpeg)
+	at := h.now.UTC().Format("2006-01-02T15:04:05Z")
+	sent := func(key, more string) string {
+		return `"idempotencyKey":"` + key + `","exposedAt":"` + at + `","touchedAt":"` + at + `"` + more
+	}
+	entry := `{` + sent("newer", `,"others":[{`+sent("older", `,"deliveredAt":"`+at+`","output":"/gone.jpg"`)+`}]`) + `}`
+	if err := os.MkdirAll(h.state, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(h.state, journal.ID(a.srv.URL, jpeg)+".json"), []byte(entry), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code := h.run("sign", photo, "--json"); code != exitNeedsNewKey || len(signKeys(a)) != 0 {
+		t.Fatalf("exit %d, %d sends %s", code, len(signKeys(a)), h.stdout.String())
+	}
+	message, hint := failureOf(h.json())
+	if !strings.Contains(message, "/gone.jpg") || !strings.Contains(hint, "--idempotency-key older is a free replay") {
+		t.Errorf("%q %q", message, hint)
 	}
 }
 

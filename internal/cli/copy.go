@@ -544,8 +544,8 @@ func copyNeedsNew(nk *journal.NeedsNewKeyError) *failure {
 			Hint:    "Run the same command " + way + ". It sends the same Idempotency-Key. To make another copy, add --new-copy. That is billed."}
 	}
 	return &failure{exit: exitNeedsNewKey, Code: "needs_new_key", PreviousKey: nk.Key,
-		Message: "Making this copy again could be billed: " + nk.Error() + ".",
-		Hint:    "Run lps usage to see what was billed. To make the copy anyway, add --new-copy."}
+		Message: "Making this copy again could be billed: " + nk.Error() + ". Nothing was sent.",
+		Hint:    "Run lps usage to see what was billed. To make the copy anyway, add --new-copy. That is billed."}
 }
 
 type copyOutput struct {

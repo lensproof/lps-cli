@@ -116,6 +116,13 @@ Signing this file again would be a new, billed signature. Add `--new-key` only i
 to sign it again and pay for it. For `lps copy` the flag is `--new-copy`.
 `idempotency_replay_limit` clears at 00:00 UTC.
 
+Both commands say `needs_new_key` when a file was sent with more than one `Idempotency-Key` and lps
+cannot tell which of them was billed. This happens when an lps before v0.7.0 and a later one send the
+same file at the same time. Nothing is sent. `lps usage` shows how much was billed, but not for which
+key. For `lps sign`, the hint names the keys that can still be free. `--idempotency-key` with a key
+that was billed is a free replay for an approved organization, and with a key that was not billed it
+is a new, billed signature. A copy can only be made again with `--new-copy`, which is billed. Update every lps on the computer, so that this does not come back.
+
 `lps copy` also says `needs_new_key` when it finds an entry for a copy of the same photo and cannot
 tell who that copy was for, or when the copy may have been billed already. Nothing is sent.
 

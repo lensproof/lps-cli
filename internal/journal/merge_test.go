@@ -9,6 +9,8 @@ package journal
 //     never was, and it is sent again when the API has forgotten it.
 //   - Both have one key, and the later first send stays, so a key that is too old is sent.
 //   - The send of the entry that gave way ends later, and that is not recorded.
+//   - The newest send never arrived, and nothing says so. Its key is sent again and billed, also when
+//     another key was.
 // And two ways a fix can cost the user something: a key with a free replay gives way to one without,
 // or a key that was given up with --new-key comes back.
 
@@ -17,6 +19,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -112,10 +115,117 @@ func TestTheFirstSendOfAKeyCountsAfterTheMove(t *testing.T) {
 
 func TestTheNewestKeyKeepsItsFreeReplayAfterTheMove(t *testing.T) {
 	j, _, was, _, here := inBoth(t, false)
-	outcome(t, j, here, true)
+	if err := j.Delivered("f", here, "/out.jpg", false); err != nil {
+		t.Fatal(err)
+	}
 	takeOver(t, j, was)
 	if l := acquire(t, j, "f"); l.Key != here || !l.Exposed {
 		t.Errorf("%+v, want key %s", l, here)
+	}
+}
+
+// Nothing says whether the newest send arrived, so its key can be a new, billed request, and so can
+// the other one.
+func TestTwoKeysThatMayBeBilledAreAskedAbout(t *testing.T) {
+	for what, end := range map[string]func(j *Journal, here string){
+		"the run was killed":  func(*Journal, string) {},
+		"the answer was lost": func(j *Journal, here string) { outcome(t, j, here, true) },
+		"the lock was not free": func(j *Journal, here string) {
+			unlock, err := j.lockCopies(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer unlock()
+			j.wait = time.Millisecond
+			if err := j.Outcome("f", here, false); err == nil {
+				t.Fatal("a refusal was recorded without the lock")
+			}
+		},
+	} {
+		t.Run(what, func(t *testing.T) {
+			j, _, _, there, here := inBoth(t, false)
+			end(j, here)
+			j.wait = 0
+			for range 2 { // asking changes nothing
+				l, err := j.Acquire(context.Background(), "f", false)
+				var nk *NeedsNewKeyError
+				if !errors.As(err, &nk) || nk.Key != here || !nk.TwoKeys || !slices.Equal(nk.Fresh, []string{here, there}) {
+					t.Fatalf("got %+v %v, want a question about %s and %s", l, err, here, there)
+				}
+			}
+			// The end of the send can still be recorded, and then one key is left.
+			outcome(t, j, there, false)
+			if l := acquire(t, j, "f"); l.Key != here {
+				t.Errorf("%+v, want key %s", l, here)
+			}
+		})
+	}
+}
+
+// A key that the API has forgotten is billed as new, so the question does not offer it.
+func TestAKeyThatIsTooOldIsNotOfferedAsFree(t *testing.T) {
+	j, c, _, _, here := inBoth(t, false)
+	for _, step := range []struct {
+		now   time.Time
+		fresh []string
+	}{{t0.Add(ReuseWindow), []string{here}}, {t0.Add(ReuseWindow + time.Second), nil}} {
+		c.now = step.now
+		_, err := j.Acquire(context.Background(), "f", false)
+		var nk *NeedsNewKeyError
+		if !errors.As(err, &nk) || !nk.TwoKeys || !slices.Equal(nk.Fresh, step.fresh) {
+			t.Errorf("%v: %+v, want these as free: %v", step.now, err, step.fresh)
+		}
+	}
+}
+
+// The older key was billed for certain, and its file is there.
+func TestALostSendBesideADeliveredOneSaysWhereTheFileIs(t *testing.T) {
+	j, _, _, there, _ := inBoth(t, false)
+	if err := j.Delivered("f", there, "/out.jpg", false); err != nil {
+		t.Fatal(err)
+	}
+	l, err := j.Acquire(context.Background(), "f", false)
+	var nk *NeedsNewKeyError
+	if !errors.As(err, &nk) || nk.Key != there || !nk.Delivered || nk.Output != "/out.jpg" || !slices.Equal(nk.Fresh, []string{there}) {
+		t.Errorf("got %+v %v, want a question that names /out.jpg, and only %s as free", l, err, there)
+	}
+}
+
+// Of three keys only the delivered one was billed for certain, so no other is offered as free.
+func TestOnlyTheDeliveredKeyIsOfferedAsFree(t *testing.T) {
+	j, _, dir := open(t)
+	e := entry{Key: "newest", ExposedAt: t0, TouchedAt: t0, Others: []entry{
+		{Key: "delivered", ExposedAt: t0.Add(-ReuseWindow), DeliveredAt: t0, Output: "/out.jpg", TouchedAt: t0},
+		{Key: "lost", ExposedAt: t0, TouchedAt: t0},
+	}}
+	if err := write(filepath.Join(dir, "f.json"), e, false); err != nil {
+		t.Fatal(err)
+	}
+	_, err := j.Acquire(context.Background(), "f", false)
+	var nk *NeedsNewKeyError
+	if !errors.As(err, &nk) || nk.Key != "delivered" || len(nk.Fresh) != 0 {
+		t.Errorf("%+v, want a question about the delivered key, which is too old to be free", err)
+	}
+	// A starter workspace bills every request, so a key it delivered is not free either.
+	e.Others[0].ExposedAt, e.Others[0].Starter = t0, true
+	if err := write(filepath.Join(dir, "f.json"), e, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := j.Acquire(context.Background(), "f", false); !errors.As(err, &nk) || nk.Key != "delivered" || len(nk.Fresh) != 0 {
+		t.Errorf("%+v, want no key offered as free", err)
+	}
+}
+
+// A starter workspace ignores the key, so no key may be offered as free.
+func TestAStarterWorkspaceIsNotOfferedAnotherKey(t *testing.T) {
+	j, _, _, _, here := inBoth(t, false)
+	if err := j.MarkStarter("f", here); err != nil {
+		t.Fatal(err)
+	}
+	_, err := j.Acquire(context.Background(), "f", false)
+	var nk *NeedsNewKeyError
+	if !errors.As(err, &nk) || !nk.Starter || len(nk.Fresh) != 0 {
+		t.Errorf("%+v, want the question for a starter workspace", err)
 	}
 }
 
@@ -237,6 +347,16 @@ func TestARefusedCopyLeavesTheKeyThatMayBeBilled(t *testing.T) {
 	}
 }
 
+// onlyEntry is the ID of the one entry in dir.
+func onlyEntry(t *testing.T, dir string) string {
+	t.Helper()
+	names, _ := filepath.Glob(filepath.Join(dir, "*.json"))
+	if len(names) != 1 {
+		t.Fatalf("%d entries, want 1", len(names))
+	}
+	return strings.TrimSuffix(filepath.Base(names[0]), ".json")
+}
+
 func TestAnEntryWithADamagedOtherIsDamaged(t *testing.T) {
 	if _, err := parse([]byte(`{"idempotencyKey":"a","others":[{}]}`)); !errors.Is(err, errCorrupt) {
 		t.Error(err)
@@ -259,10 +379,18 @@ func TestEveryKeyThatMayBeBilledIsKept(t *testing.T) {
 			}
 			for _, key := range keys {
 				id, l, err := acquireCopy(j, dana, false, false)
-				if err != nil || l.Key != key || !l.Exposed {
+				if key != "oldest" { // another one may be billed too
+					var nk *NeedsNewKeyError
+					if !errors.As(err, &nk) || nk.Key != key || !nk.TwoKeys {
+						t.Fatalf("%+v %v, want a question about key %s", l, err, key)
+					}
+				} else if err != nil || l.Key != key || !l.Exposed {
 					t.Fatalf("%+v %v, want key %s", l, err, key)
 				}
 				// As if no send of this key had been admitted, so that the next key shows.
+				if id == "" {
+					id = onlyEntry(t, dir)
+				}
 				if err := j.update(id, key, true, func(e *entry) { e.PendingAt, e.ExposedAt = time.Time{}, time.Time{} }); err != nil {
 					t.Fatal(err)
 				}
@@ -297,7 +425,9 @@ func TestAKeyThatComesBackInAMoveIsStillForItsCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	takeOver(t, j, was)
-	if _, l, err := acquireCopy(j, dana.with(testKey("k2")), false, false); err != nil || l.Key != "first" {
-		t.Errorf("%+v %v, want the key first", l, err)
+	_, l, err := acquireCopy(j, dana.with(testKey("k2")), false, false)
+	var nk *NeedsNewKeyError
+	if !errors.As(err, &nk) || nk.Key != "first" || !slices.Equal(nk.Fresh, []string{"first", "third", "second"}) {
+		t.Errorf("%+v %v, want a question about first, third and second", l, err)
 	}
 }

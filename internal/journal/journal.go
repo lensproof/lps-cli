@@ -12,7 +12,8 @@
 // The CLI cannot see when the API admitted a request, so it counts the 24 hours from the
 // first send that might have been admitted, less a margin for clock skew and upload time.
 // Past that point a rerun could be billed as a fresh request, so the journal refuses it
-// (NeedsNewKeyError) and the caller has to ask for a new key on purpose.
+// (NeedsNewKeyError) and the caller has to ask for a new key on purpose. It refuses too when the
+// newest key may never have arrived and an older one may have been billed.
 package journal
 
 import (
@@ -78,6 +79,11 @@ type NeedsNewKeyError struct {
 	OtherPhotoKey, Given, Reusable bool
 	Output                         string
 	FirstSentAt                    time.Time
+	// TwoKeys says that Key may never have arrived, and that an older key may have been billed. Fresh
+	// are those of them, the newest first, that the API still replays for free if they were billed. When
+	// one of them was delivered, the error is about that key: Delivered is set, and TwoKeys is not.
+	TwoKeys bool
+	Fresh   []string
 }
 
 func (e *NeedsNewKeyError) Error() string {
@@ -88,6 +94,8 @@ func (e *NeedsNewKeyError) Error() string {
 		return "the journal entry for this file is unreadable"
 	case e.KeyID != "":
 		return "an earlier copy of this photo was made with another records key, key id " + e.KeyID + ", so lps cannot tell whether it is this one"
+	case e.TwoKeys:
+		return "it was sent with more than one Idempotency-Key, and lps cannot tell which of them was billed"
 	case e.OtherPhotoKey:
 		return "the same copy was asked for before with another photo key, or with none, and may have been billed"
 	case e.Starter:
@@ -257,6 +265,9 @@ func (j *Journal) acquire(id string, newKey bool, mark func(*entry)) (Lease, err
 	if e.Starter && !e.ExposedAt.IsZero() {
 		return Lease{}, &NeedsNewKeyError{Key: e.Key, Delivered: !e.DeliveredAt.IsZero(), Starter: true, Output: e.Output, FirstSentAt: e.ExposedAt}
 	}
+	if e.maybeSent() && len(e.Others) > 0 {
+		return Lease{}, j.twoKeys(e)
+	}
 	if !e.ExposedAt.IsZero() && now.Sub(e.ExposedAt) >= ReuseWindow {
 		return Lease{}, &NeedsNewKeyError{Key: e.Key, Delivered: !e.DeliveredAt.IsZero(), Output: e.Output, FirstSentAt: e.ExposedAt}
 	}
@@ -266,6 +277,24 @@ func (j *Journal) acquire(id string, newKey bool, mark func(*entry)) (Lease, err
 		return Lease{}, err
 	}
 	return Lease{Key: e.Key, Reused: true, Exposed: !e.ExposedAt.IsZero(), ExposedAt: e.ExposedAt}, nil
+}
+
+// twoKeys is the question about e, which was maybe sent, as its Others were. If e's key never
+// arrived, sending it is a new, billed request, and one of the others can have been billed already.
+func (j *Journal) twoKeys(e entry) *NeedsNewKeyError {
+	nk := &NeedsNewKeyError{Key: e.Key, TwoKeys: true, FirstSentAt: e.ExposedAt}
+	for _, o := range append([]entry{e}, e.Others...) {
+		if !o.DeliveredAt.IsZero() {
+			nk = &NeedsNewKeyError{Key: o.Key, Delivered: true, Output: o.Output, FirstSentAt: o.ExposedAt}
+		}
+		if o.settle(); !o.Starter && j.now().Sub(o.ExposedAt) < ReuseWindow {
+			nk.Fresh = append(nk.Fresh, o.Key)
+		}
+		if nk.Delivered {
+			break
+		}
+	}
+	return nk
 }
 
 // mint writes a new entry. Without replace it creates the entry only if none exists, so two
