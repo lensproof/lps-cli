@@ -70,6 +70,10 @@ three ways:
 place of an entry that a refusal leaves with no send. `mutant-merge-forgets-send` and `mutant-other-stays-behind` bring the
 bug back. `internal/journal/merge_test.go` has a test for each way.
 
+lps v0.7.1 left one case open. The newest send never arrived or was refused, and lps could not record that, because the run was killed
+or the lock was not free. The next run sent that key again without a question, and it was billed beside the older one.
+`Journal.acquire` now asks (`twoKeys` in `internal/journal/journal.go`). `mutant-two-keys-not-asked` brings that back.
+
 ## Properties
 
 | Property | Rule | Harm if it breaks |
@@ -77,6 +81,7 @@ bug back. `internal/journal/merge_test.go` has a test for each way.
 | `BilledFileIsKnown` | Once a file was billed, an entry in one of the folders says that it may be (not only one of its `Others`), or a damaged one stops every run. | A later run takes the file for unsent, and it is billed again. |
 | `NewRunFindsKey` | A run makes a key without `--new-key` only when no entry said "may be billed" as it started. | A second signature is billed, and nobody asked for it. |
 | `KeyIsChargedOnce` | This lps is never billed for a key that was billed before. | The user pays twice, and nothing told them. |
+| `NoSecondBill` | A run without `--new-key` that starts after the file was billed is not billed, unless that key was given up since. | The file is billed again under another key, and nothing asked. |
 | `LastSentIsKept` | The key that the API admitted last can be found. | The newest signature is billed and cannot be fetched again. |
 | `MoveIsComplete` | A run takes its key only with everything moved. | It can choose an older key than the last one. |
 | `OldCopyKeepsKey` | An old `lps copy` that had found its key sends that key. | A second copy is billed, and nobody asked for it. |
@@ -99,6 +104,7 @@ Each constant is one guard in the code. It is `TRUE` in the configuration that d
 | `NewerOneCounts` | Of two that were sent, the older gives way. | `older-entry-counts` |
 | `MergeKeepsSends` | The entry that counts keeps the others, and the first send of a key that both have. | `merge-forgets-send` |
 | `OtherComesBack` | A refusal that leaves the entry with no send puts the next of the others in its place. | `other-stays-behind` |
+| `TwoKeysAsk` | When the newest send may not have arrived and another key may be billed, lps asks. | `two-keys-not-asked` |
 | `DamagedStops` | A damaged entry never gives way, and never replaces one. | `damaged-gives-way` |
 | `HereIsLocked` | No other run writes in the state folder during the move. | `state-folder-not-locked` |
 | `WasIsLocked` | No old `lps copy` chooses a key during the move. | `old-folder-not-locked` |
@@ -145,9 +151,18 @@ A pass holds for the modeled steps and bounds. It does not replace the Go tests.
   key. `mutant-limit-sleep-during-move` shows what happens if it does while an old lps writes.
 - A power cut can bring back an entry that was moved. If the old lps then sends it and is refused, its entry is the
   newer one, and it goes before a key that was made since. `LastSentIsKept` leaves that out.
-- When the newest send never reached the API, or was refused, and lps could not record that, the next run sends that key,
-  also when one of the `Others` was billed or delivered. `Journal.acquire` keeps to the newest key, because it is the free
-  replay when only its answer was lost. No property covers this, because each key is still billed once.
+- The question of `twoKeys` leaves the choice to the user. `--idempotency-key` with a key that was never billed is a new, billed
+  request, and it does not change the entry, so the next run asks again. That flag is not in the model.
+- After ten seconds without the lock, `Journal.update` reads, changes and writes the entry all the same. A move that ends
+  between that read and that write loses the `Others`, and the next run then sends the newest key without a question.
+- When the answer came and the file could not be written, the entry says only "may be billed". With two keys, lps then
+  asks, although a replay of the newest one is free.
+- An old `lps copy` without `--photo-key-from` and this one with it, or the other way round, have two entries for one copy.
+  So do an old and a new one with two different records keys.
+  `FindCopy` does not merge them. When this lps's send never arrived, the next run sends its key without a question, also when
+  the other copy was billed. It keeps to that key because it is the free replay after a lost `--new-copy`.
+- When the newest key was delivered, lps sends it again for its free replay. The model does not keep what lps knows of a
+  delivery, so there any billed key can be sent or asked about.
 - A lost answer counts as billed. Each run sends once. `SigningKey` has the retries, the starter workspaces, and requests
   that never arrived.
 - An old copy that makes a key gives its entry a random name, so in the code the two entries of a copy meet in `FindCopy` and

@@ -24,7 +24,7 @@
 (*   MoveFails         a MoveError, or --timeout, in cmd.journal           *)
 (*                     (internal/cli/cli.go)                               *)
 (*   GetsKey           Journal.Acquire, or FindCopy with AcquireCopy, both *)
-(*                     under the lock                                      *)
+(*                     under the lock, and the question of twoKeys         *)
 (*   Sends, Records    sendBilled, and Journal.update with the Others that *)
 (*                     come back after a refusal. SigningKey has the rest  *)
 (*                     in full, with the retries                           *)
@@ -50,17 +50,18 @@ CONSTANTS
   NewerOneCounts,      \* of two that were sent, the older gives way
   MergeKeepsSends,     \* the entry that counts keeps the others, and the first send of a key that two entries have
   OtherComesBack,      \* a refusal that leaves the entry with no send puts the next of the others in its place
+  TwoKeysAsk,          \* when the newest send may not have arrived and another key may be billed, nothing is sent
   DamagedStops,        \* a damaged entry never gives way, and never replaces one
   HereIsLocked,        \* no other run writes in the state folder during the move
   WasIsLocked,         \* no old lps copy chooses a key during the move
   OnlyEmptyRemoved     \* the old folder is removed only when it is empty
 
-VARIABLES was, here, wasDisk, hereDisk, clutter, command, minted, givenUp, clock, now, srv, last,
+VARIABLES was, here, wasDisk, hereDisk, clutter, command, minted, givenUp, clock, now, srv, last, twice,
           run, lockHere, lockWas, news, olds, faults, again, overlap
 folders == <<was, here, wasDisk, hereDisk, clutter>>
 locks == <<lockHere, lockWas>>
 bounds == <<news, olds, faults>>
-api == <<srv, last, again>>
+api == <<srv, last, again, twice>>
 keys == <<minted, givenUp>>
 vars == <<folders, command, keys, clock, now, api, run, locks, bounds, overlap>>
 
@@ -77,7 +78,7 @@ IsEntry(e) ==
 \* No lps v0.6.0 writes others.
 IsFolder(w) == w.there \in BOOLEAN /\ IsEntry(w.old) /\ IsEntry(w.claim) /\ w.old.rest = <<>> /\ w.claim.rest = <<>>
 Off == [pc |-> "off", key |-> 0, since |-> Never, seen |-> None, out |-> "none", asks |-> FALSE, saw |-> FALSE,
-        found |-> 0, made |-> FALSE]
+        found |-> 0, made |-> FALSE, paid |-> {}]
 Steps == {"off", "look", "lock", "claim", "take", "replace", "remove", "look again", "remove folder", "key", "send", "record",
           "old find", "old read", "old link", "old replace", "old save", "old outcome", "old write"}
 
@@ -87,16 +88,18 @@ TypeOK ==
   /\ srv \in [Keys -> [n : 0..(MaxNewStarts + MaxOldStarts + 1), at : Times]]
   /\ run \in [Runs -> [pc : Steps, key : 0..MaxKeys, since : Times, seen : {run[r].seen : r \in Runs},
                        out : {"none", "clean", "unsure"}, asks : BOOLEAN, saw : BOOLEAN, found : 0..MaxKeys,
-                       made : BOOLEAN]]
+                       made : BOOLEAN, paid : SUBSET Keys]]
   /\ lockHere \in {0} \cup Runs /\ lockWas \in {0} \cup Runs
   /\ news \in 0..MaxNewStarts /\ olds \in 0..MaxOldStarts /\ faults \in 0..MaxFaults
-  /\ last \in 0..MaxKeys /\ again \in BOOLEAN /\ overlap \in BOOLEAN
+  /\ last \in 0..MaxKeys /\ again \in BOOLEAN /\ twice \in BOOLEAN /\ overlap \in BOOLEAN
 
 Is(e) == e.key # 0
 \* entry.sent. A delivery sets exp too.
 Sent(e) == Is(e) /\ ~e.bad /\ (e.exp # Never \/ e.pend # Never)
 Settled(e) == [e EXCEPT !.exp = IF e.pend # Never /\ (e.exp = Never \/ e.pend < e.exp) THEN e.pend ELSE e.exp,
                         !.pend = Never]
+\* With --new-key the user gives up every key made before. A refusal can then leave no key that was billed.
+Wanted(k) == srv[k].n > 0 /\ k > givenUp
 Aged(t) == t # Never /\ now - t >= 1
 \* entry.before
 Before(a, b) ==
@@ -124,7 +127,7 @@ Init ==
        /\ srv = [k \in Keys |-> IF k = 1 /\ Sent(e) THEN [n |-> 1, at |-> 0] ELSE [n |-> 0, at |-> Never]]
   /\ here = None /\ wasDisk = {was} /\ hereDisk = {None} /\ clutter \in BOOLEAN /\ command \in Commands
   /\ clock = 1 /\ now = 0 /\ run = [r \in Runs |-> Off] /\ lockHere = 0 /\ lockWas = 0
-  /\ news = 0 /\ olds = 0 /\ faults = 0 /\ again = FALSE /\ overlap = FALSE
+  /\ news = 0 /\ olds = 0 /\ faults = 0 /\ again = FALSE /\ twice = FALSE /\ overlap = FALSE
 
 Set(r, new) == run' = [run EXCEPT ![r] = new]
 Go(r, step) == Set(r, [run[r] EXCEPT !.pc = step])
@@ -142,7 +145,8 @@ NewStarts(r) ==
   /\ run[r].pc = "off" /\ news < MaxNewStarts /\ news' = news + 1
   /\ \E asks \in BOOLEAN :
        Set(r, [Off EXCEPT !.pc = IF MoveComesFirst THEN "look" ELSE "key", !.asks = asks,
-                          !.saw = Sent(was.old) \/ Sent(was.claim) \/ Sent(here)])
+                          !.saw = Sent(was.old) \/ Sent(was.claim) \/ Sent(here),
+                          !.paid = IF asks THEN {} ELSE {k \in Keys : Wanted(k)}])
   /\ overlap' = (overlap \/ run[Old].pc # "off")
   /\ UNCHANGED <<folders, command, keys, clock, now, api, locks, olds, faults>>
 Looks(r) ==
@@ -213,17 +217,21 @@ GetsKey(r) ==
   /\ run[r].pc = "key" /\ lockHere = 0
   /\ IF run[r].asks \/ ~Is(here) THEN Mints(r)
      ELSE IF here.bad \/ Aged(e.exp) THEN End(r) /\ UNCHANGED <<here, hereDisk, keys, clock>>
-     ELSE /\ HereSynced([e EXCEPT !.pend = now, !.touch = clock + 1]) /\ clock' = clock + 1 /\ UNCHANGED keys
-          /\ Set(r, [run[r] EXCEPT !.pc = "send", !.key = e.key, !.since = IF e.exp # Never THEN e.exp ELSE now])
+     \* A key that was delivered is sent again. The model does not keep what lps knows of that, so any billed key may be.
+     ELSE \/ TwoKeysAsk /\ Sent(here) /\ here.rest # <<>> /\ End(r) /\ UNCHANGED <<here, hereDisk, keys, clock>>
+          \/ /\ TwoKeysAsk /\ Sent(here) /\ here.rest # <<>> => srv[e.key].n > 0
+             /\ HereSynced([e EXCEPT !.pend = now, !.touch = clock + 1]) /\ clock' = clock + 1 /\ UNCHANGED keys
+             /\ Set(r, [run[r] EXCEPT !.pc = "send", !.key = e.key, !.since = IF e.exp # Never THEN e.exp ELSE now])
   /\ UNCHANGED <<was, wasDisk, clutter, command, now, api, locks, bounds, overlap>>
 \* The API bills a key when it does not know it, or has forgotten it. Otherwise the answer is a free replay.
 Admits(r) ==
   LET k == run[r].key IN
   /\ last' = k
-  /\ IF srv[k].n > 0 /\ ~Aged(srv[k].at) THEN UNCHANGED <<srv, again>>
+  /\ IF srv[k].n > 0 /\ ~Aged(srv[k].at) THEN UNCHANGED <<srv, again, twice>>
      ELSE
        /\ srv' = [srv EXCEPT ![k] = [n |-> @.n + 1, at |-> now]]
        /\ again' = (again \/ (r # Old /\ srv[k].n > 0))
+       /\ twice' = (twice \/ \E paid \in run[r].paid : paid > givenUp)
 Sends(r) ==
   LET next(out) == Set(r, [Off EXCEPT !.pc = IF r = Old THEN "old outcome" ELSE "record", !.key = run[r].key, !.out = out]) IN
   /\ run[r].pc = "send"
@@ -309,7 +317,7 @@ PowerGoes ==
   /\ faults < MaxFaults /\ faults' = faults + 1 /\ run' = [r \in Runs |-> Off] /\ lockHere' = 0 /\ lockWas' = 0
   /\ was' \in wasDisk /\ here' \in hereDisk /\ wasDisk' = {was'} /\ hereDisk' = {here'}
   /\ last' = (IF was' = was THEN last ELSE 0) \* an entry that was moved can be back
-  /\ UNCHANGED <<clutter, command, keys, clock, now, srv, again, news, olds, overlap>>
+  /\ UNCHANGED <<clutter, command, keys, clock, now, srv, again, twice, news, olds, overlap>>
 Bad(e) == [None EXCEPT !.key = e.key, !.bad = TRUE]
 Damaged ==
   /\ faults < MaxFaults /\ faults' = faults + 1
@@ -351,8 +359,6 @@ NewRunsAreAlike == Permutations(New)
 
 (* ---- what the user is promised ---- *)
 Places == {was.old, was.claim, here}
-\* With --new-key the user gives up every key made before. A refusal can then leave no key that was billed.
-Wanted(k) == srv[k].n > 0 /\ k > givenUp
 \* Once a file was billed, an entry in one of the folders says so, or a damaged one stops every run. One of the others
 \* does not count, because a run does not look at them.
 \* Harm: a later run takes the file for unsent.
@@ -362,6 +368,9 @@ BilledFileIsKnown == (\E k \in Keys : Wanted(k)) => \E e \in Places : Sent(e) \/
 NewRunFindsKey == \A r \in New : run[r].made => run[r].asks \/ ~run[r].saw
 \* No new run is billed for a key that was billed before. Harm: the user pays twice, and nothing told them.
 KeyIsChargedOnce == ~again
+\* A run without --new-key that starts after the file was billed is not billed, unless it was given up since.
+\* Harm: the file is billed a second time, under another key, and nothing asked.
+NoSecondBill == ~twice
 \* When no old run overlaps a new one and no power cut brought back an entry that was moved, the key that the API admitted last can be found, whether it was billed or
 \* replayed. Harm: the newest signature is billed and cannot be fetched again.
 LastSentIsKept == ~overlap /\ last > givenUp => \E e \in Places : e.bad \/ (Sent(e) /\ e.key >= last)

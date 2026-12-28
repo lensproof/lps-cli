@@ -3,4 +3,4 @@ internal/cli/copy.go
 internal/cli/half.go
 internal/cli/import.go
 internal/records/store.go
-sha256:340f8910b299f6b43dae34955cad05c725e5ace22b09cb88d590e2e30faf99cd
+sha256:2a1263c2b42a66978fd8d6c4e5111feb635e7e15af7d13e7f916325c59a1802e
