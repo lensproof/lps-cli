@@ -4,4 +4,4 @@ internal/cli/sign.go
 internal/journal/copies.go
 internal/journal/journal.go
 internal/records/store.go
-sha256:fc143ed13a71b52bfec0132acfbbd4e33a8283de28f10d35d6553ddea8497d3e
+sha256:d5ffc2d3104ed8d5c0fe732c20e3d1d7e6c4f986b9354151cc901abe89edcb06

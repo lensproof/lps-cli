@@ -12,14 +12,17 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -76,6 +79,9 @@ type Error struct {
 	Attempts      int
 	Header        http.Header
 	Cause         error
+	// NotSent says that no byte of the request left this computer: it was to go direct, and no
+	// connection was ever handed to it.
+	NotSent bool
 }
 
 func (e *Error) Error() string {
@@ -221,6 +227,9 @@ func (c *Client) once(ctx context.Context, req Request) (*Response, *Error) {
 	} else if c.Progress != nil {
 		c.Progress("wait", 0, -1)
 	}
+	// net/http writes a request only on a connection that it has reported here first.
+	var connected atomic.Bool
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { connected.Store(true) }})
 	hr, err := http.NewRequestWithContext(ctx, req.Method, c.Origin+req.Path, body)
 	if err != nil {
 		return nil, &Error{Message: err.Error(), Cause: err}
@@ -235,9 +244,12 @@ func (c *Client) once(ctx context.Context, req Request) (*Response, *Error) {
 		hr.Header.Set(k, v)
 	}
 
-	hres, err := c.httpClient().Do(hr)
+	hc := c.httpClient()
+	hres, err := hc.Do(hr)
 	if err != nil {
-		return nil, transportError(err)
+		e := transportError(err)
+		e.NotSent = !connected.Load() && goesDirect(hc.Transport, hr)
+		return nil, e
 	}
 	defer hres.Body.Close()
 
@@ -283,6 +295,20 @@ func (c *Client) once(ctx context.Context, req Request) (*Response, *Error) {
 		}
 	}
 	return nil, e
+}
+
+// goesDirect says that rt is net/http's own transport, which reports each connection it uses,
+// and that it sends r without a proxy. Nothing is claimed for a request through a proxy.
+func goesDirect(rt http.RoundTripper, r *http.Request) bool {
+	t, ok := cmp.Or(rt, http.DefaultTransport).(*http.Transport)
+	if !ok {
+		return false
+	}
+	if t.Proxy == nil {
+		return true
+	}
+	proxy, err := t.Proxy(r)
+	return proxy == nil && err == nil
 }
 
 // transportError keeps the cause for errors.Is, but its message is the error text alone.

@@ -177,7 +177,9 @@ func runSign(ctx context.Context, c *cmd, args []string) (map[string]any, *failu
 	}
 	committed = true
 	if j != nil {
-		j.Delivered(id, idemKey, final, starter)
+		// A later run can be in another folder. Abs fails only without a working folder.
+		path, _ := filepath.Abs(final)
+		j.Delivered(id, idemKey, path, starter)
 	}
 
 	result := map[string]any{
@@ -276,17 +278,32 @@ const dropNewKeyHint = "Run the same command again without --new-key. It then us
 // rerunHint is what to do after an answer that may have been billed was lost.
 const rerunHint = "Run the same command again, unchanged. It sends the same Idempotency-Key, so for an approved organization a billed signature is replayed without a second charge. A starter workspace bills every request."
 
-// maybeAdmitted says whether a request that ended in e may have been admitted, and so may
-// have bound or spent its key and been billed. Only refusals the API makes before admission
-// say no.
-func maybeAdmitted(e *api.Error) bool {
-	switch {
-	case e.Status == 409 && (e.Code == "idempotency_key_in_use" || e.Code == "idempotency_key_used"):
-		return true // the API already holds this key: an earlier send of it was admitted
-	case e.Status == 401, e.Status == 402, e.Status == 403, e.Status == 409, e.Status == 429:
+// unsentHint is for a run in which no send may have been billed and the last one never left.
+const unsentHint = "lps could not connect to the API, so nothing was sent. Check the network, then run the same command again."
+
+// maybeAdmitted says whether a request to path that ended in e may have been admitted, and so may
+// have bound or spent its key and been billed. It says no only for a request that never left, and
+// for a refusal that https://sign.lensproof.app/docs/limits places before admission.
+func maybeAdmitted(path string, e *api.Error) bool {
+	if e.NotSent {
 		return false
-	case e.Status == 503 && e.Code == "server_busy":
+	}
+	switch e.Status {
+	case 400:
+		switch e.Code {
+		case "unsupported_request", "invalid_photo_key", "invalid_ai_disclosure", "ai_disclosure_required", "ai_disclosure_locked":
+			return false
+		}
+	case 401, 402, 403, 404, 405, 429:
 		return false
+	case 409:
+		// With these the API already holds the key: an earlier send of it was admitted.
+		return e.Code == "idempotency_key_in_use" || e.Code == "idempotency_key_used" || e.Code == "idempotency_replay_limit"
+	case 415:
+		return e.Code != "unsupported_media_type"
+	case 503:
+		// On /v1/copies a 503 counts when the photo is what broke the service.
+		return e.Code != "server_busy" && (e.Code != "service_unavailable" || path != "/v1/sign")
 	}
 	return true
 }
@@ -421,12 +438,12 @@ func (c *cmd) sendBilled(ctx context.Context, client api.Client, j *journal.Jour
 	// exposed also remembers that some attempt in this run may have been billed. Only the
 	// last attempt's error comes back, and a refusal there must not erase an earlier attempt.
 	client.MayRetry = func(ctx context.Context, e *api.Error) bool {
-		exposed = exposed || maybeAdmitted(e)
+		exposed = exposed || maybeAdmitted(req.Path, e)
 		if tooOld() {
 			return false
 		}
-		if !maybeAdmitted(e) {
-			return true // a refusal before admission billed nothing
+		if !maybeAdmitted(req.Path, e) {
+			return true // it billed nothing
 		}
 		// A starter workspace ("trial") bills every request, so a maybe-billed send is retried
 		// only once usage says this is not one. If usage cannot answer, do not retry: the
@@ -455,7 +472,7 @@ func (c *cmd) sendBilled(ctx context.Context, client api.Client, j *journal.Jour
 			return nil, fail(exitInternal, "internal_error", err.Error())
 		}
 		failure := apiFailure(apiErr, ctx)
-		exposed = exposed || maybeAdmitted(apiErr)
+		exposed = exposed || maybeAdmitted(req.Path, apiErr)
 		failure.exposed = exposed
 		if j != nil {
 			j.Outcome(id, idemKey, exposed)
@@ -467,6 +484,8 @@ func (c *cmd) sendBilled(ctx context.Context, client api.Client, j *journal.Jour
 			if j != nil {
 				j.MarkStarter(id, idemKey)
 			}
+		case apiErr.NotSent && !exposed:
+			failure.Hint = unsentHint
 		case failure.exit == exitTryLater && !tooOld():
 			failure.Hint += stateless
 		case failure.exit == exitTryLater && exposed:

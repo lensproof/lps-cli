@@ -229,6 +229,57 @@ func TestCopyCountsAnUnusableAnswerAsBilled(t *testing.T) {
 	}
 }
 
+// The docs refuse a bad photo key before admission, so the next run has nothing to ask about.
+func TestCopyRefusedForItsPhotoKeyIsNotASend(t *testing.T) {
+	h := newCopyHarness(t, reply{status: 400, code: "invalid_photo_key"}, copyReply(t, copyTrace(photoKey()), nil, signedJPEG))
+	h.expect(exitRefused, "invalid_photo_key", h.photo, "--for", label)
+	h.pass(25 * time.Hour)
+	h.expect(exitOK, "", h.photo, "--for", label)
+}
+
+// A 503 on /v1/copies counts when the photo is what broke the service, and lps cannot tell.
+func TestCopyUnavailableServiceMayHaveBeenBilled(t *testing.T) {
+	for name, tc := range map[string]struct {
+		exit int
+		args []string
+	}{
+		"a starter is not retried": {exitNeedsNewKey, nil},
+		"no time is left to retry": {exitTryLater, []string{"--timeout", "1900ms"}}, // the wait is 2s
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newCopyHarness(t)
+			answers := []reply{{status: 503, code: "service_unavailable"}, copyReply(t, copyTrace(photoKey()), nil, signedJPEG)}
+			h.api.answer = func(r got) reply {
+				if r.path == "/v1/usage" {
+					return reply{body: []byte(`{"status":"trial"}`)}
+				}
+				next := answers[0]
+				answers = answers[1:]
+				return next
+			}
+			h.expect(tc.exit, "service_unavailable", append([]string{h.photo, "--for", label}, tc.args...)...)
+			h.pass(25 * time.Hour)
+			h.expect(exitNeedsNewKey, "needs_new_key", h.photo, "--for", label)
+			if n := sends(h.api, 0); n != 1 {
+				t.Fatalf("sent the photo %d times", n)
+			}
+		})
+	}
+}
+
+func TestCopyIsNamedFromAnyFolder(t *testing.T) {
+	h := newCopyHarness(t, copyReply(t, copyTrace(photoKey()), nil, signedJPEG))
+	t.Chdir(h.dir)
+	made := h.expect(exitOK, "", filepath.Base(h.photo), "--for", label)
+	os.RemoveAll(h.store.Dir) // without the record, the journal is what names the copy
+	t.Chdir(t.TempDir())
+	again := h.expect(exitNeedsNewKey, "copy_exists", h.photo, "--for", label)
+	want := filepath.Join(h.dir, filepath.Base(made["output"].(string)))
+	if message, _ := failureOf(again); !strings.Contains(message, want) {
+		t.Fatalf("message = %q, want it to name %q", message, want)
+	}
+}
+
 func TestCopyNewCopyAfterALostAnswerSaysToDropTheFlag(t *testing.T) {
 	h := newCopyHarness(t, lostAnswer()...)
 	h.expect(exitTryLater, "network_error", h.photo, "--for", label, "--new-copy")

@@ -12,6 +12,9 @@ package cli
 //   - It sends the key to a host that is not HTTPS.
 //   - It refuses an output and names a flag the command does not take, so the caller cannot
 //     fix the command.
+//   - A request that never left the computer, or that the API refused before admission, counts
+//     as a send, and the user is told that it may have been billed.
+//   - A later message names the signed file by a path that means nothing from another folder.
 
 import (
 	"bytes"
@@ -21,6 +24,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1219,5 +1223,163 @@ func TestIdentitySignerOutageRetries(t *testing.T) {
 	h := newHarness(t, api)
 	if code := h.run("sign", h.file("photo.jpg", jpeg), "--json"); code != 0 || countPath(api.requests(), "/v1/sign") != 2 {
 		t.Fatalf("exit %d, %d sign requests: %v", code, countPath(api.requests(), "/v1/sign"), h.json())
+	}
+}
+
+// goOffline makes api refuse every connection until online is called, at the same address, since
+// the journal keeps its keys by origin.
+func goOffline(t *testing.T, api *fakeAPI) (online func()) {
+	addr := api.srv.Listener.Addr().String()
+	api.srv.Close()
+	return func() {
+		l, err := net.Listen("tcp", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv := httptest.NewUnstartedServer(api.srv.Config.Handler)
+		srv.Listener.Close()
+		srv.Listener = l
+		srv.Start()
+		t.Cleanup(srv.Close)
+	}
+}
+
+func TestAnOfflineRunIsNotASend(t *testing.T) {
+	for workspace, later := range map[string]time.Duration{"trial": time.Minute, "approved": 25 * time.Hour} {
+		t.Run(workspace, func(t *testing.T) {
+			api := newAPI(t)
+			api.answer = func(r got) reply {
+				if r.path == "/v1/usage" {
+					return reply{body: []byte(`{"status":"` + workspace + `"}`)}
+				}
+				return reply{body: signedJPEG}
+			}
+			h := newHarness(t, api)
+			in := h.file("a.jpg", jpeg)
+			online := goOffline(t, api)
+			if exit := h.run("sign", in, "--json"); exit != exitTryLater || errCode(h.json()) != "network_error" {
+				t.Fatalf("offline: exit %d %s", exit, h.stdout.String())
+			}
+			if _, hint := failureOf(h.json()); !strings.Contains(hint, "nothing was sent") || strings.Contains(hint, "billed") {
+				t.Errorf("offline hint = %q", hint)
+			}
+			online()
+			h.pass(later)
+			if exit := h.run("sign", in, "--json"); exit != exitOK {
+				t.Fatalf("online: exit %d %s", exit, h.stdout.String())
+			}
+		})
+	}
+}
+
+func TestASendThatWasLostStaysASendWhenTheNetworkGoes(t *testing.T) {
+	api := newAPI(t, reply{status: 500, code: "internal_error"}, approvedUsage)
+	h := newHarness(t, api)
+	in := h.file("a.jpg", jpeg)
+	h.sleep = func(context.Context, time.Duration) error {
+		api.srv.Close()
+		return nil
+	}
+	if exit := h.run("sign", in, "--json"); exit != exitTryLater || errCode(h.json()) != "network_error" {
+		t.Fatalf("first run: exit %d %s", exit, h.stdout.String())
+	}
+	if _, hint := failureOf(h.json()); strings.Contains(hint, "nothing was sent") {
+		t.Errorf("hint = %q", hint)
+	}
+	h.pass(25 * time.Hour)
+	if exit := h.run("sign", in, "--json"); exit != exitNeedsNewKey {
+		t.Fatalf("next day: exit %d %s", exit, h.stdout.String())
+	}
+}
+
+// https://sign.lensproof.app/docs/limits, "Which requests count".
+func TestARefusalBeforeAdmissionIsNotASend(t *testing.T) {
+	for _, refusal := range []reply{
+		{status: 400, code: "ai_disclosure_required"},
+		{status: 400, code: "ai_disclosure_locked"},
+		{status: 400, code: "invalid_ai_disclosure"},
+		{status: 400, code: "unsupported_request"},
+		{status: 401, code: "unauthorized"},
+		{status: 402, code: "billing_hold"},
+		{status: 403, code: "customer_paused"},
+		{status: 429, code: "rate_limited_per_day"},
+		{status: 404, code: "not_found"},
+		{status: 405, code: "method_not_allowed"},
+		{status: 415, code: "unsupported_media_type"},
+		{status: 503, code: "service_unavailable"},
+	} {
+		t.Run(refusal.code, func(t *testing.T) {
+			api := newAPI(t)
+			refusing := true
+			api.answer = func(got) reply {
+				if refusing {
+					return refusal
+				}
+				return reply{body: signedJPEG}
+			}
+			h := newHarness(t, api)
+			in := h.file("a.jpg", jpeg)
+			h.run("sign", in, "--json")
+			refusing = false
+			h.pass(25 * time.Hour)
+			if exit := h.run("sign", in, "--json"); exit != exitOK {
+				t.Fatalf("the next day: exit %d %s", exit, h.stdout.String())
+			}
+		})
+	}
+}
+
+func TestAStarterWorkspaceRetriesAnUnavailableService(t *testing.T) {
+	api := newAPI(t)
+	unavailable := true
+	api.answer = func(r got) reply {
+		switch {
+		case r.path == "/v1/usage":
+			return reply{body: []byte(`{"status":"trial"}`)}
+		case unavailable:
+			unavailable = false
+			return reply{status: 503, code: "service_unavailable"}
+		}
+		return reply{body: signedJPEG}
+	}
+	h := newHarness(t, api)
+	in := h.file("a.jpg", jpeg)
+	if exit := h.run("sign", in, "--json"); exit != exitOK {
+		t.Fatalf("exit %d %s", exit, h.stdout.String())
+	}
+}
+
+// Both codes say that the API holds the key as billed, also when lps saw no send of it admitted.
+func TestAKeyTheAPIHoldsAsBilledIsRecordedAsSent(t *testing.T) {
+	for _, code := range []string{"idempotency_key_used", "idempotency_replay_limit"} {
+		t.Run(code, func(t *testing.T) {
+			api := newAPI(t,
+				reply{status: 429, code: "rate_limited_per_day", headers: map[string]string{"Retry-After": "600"}},
+				reply{status: 409, code: code},
+				reply{body: signedJPEG})
+			h := newHarness(t, api)
+			in := h.file("a.jpg", jpeg)
+			h.run("sign", in, "--json")
+			h.run("sign", in, "--json")
+			h.pass(25 * time.Hour)
+			if exit := h.run("sign", in, "--json"); exit != exitNeedsNewKey || len(api.requests()) != 2 {
+				t.Fatalf("the next day, when the API may bill this key as new: exit %d, %d requests: %s", exit, len(api.requests()), h.stdout.String())
+			}
+		})
+	}
+}
+
+func TestTheSignedFileIsNamedFromAnyFolder(t *testing.T) {
+	h := newHarness(t, newAPI(t, reply{body: signedJPEG}))
+	in := h.file("a.jpg", jpeg)
+	t.Chdir(h.dir)
+	if exit := h.run("sign", "a.jpg", "--json"); exit != exitOK {
+		t.Fatal(exit, h.stdout.String())
+	}
+	h.pass(48 * time.Hour)
+	t.Chdir(t.TempDir())
+	h.run("sign", in, "--json")
+	if message, _ := failureOf(h.json()); !strings.Contains(message, filepath.Join(h.dir, "2026-12-15_a-signed.jpg")) {
+		t.Fatalf("message = %q", message)
 	}
 }

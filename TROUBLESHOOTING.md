@@ -84,6 +84,10 @@ service is busy. Run the **same command** again, unchanged, after the time it gi
 approved organization this is free: lps keeps the request's Idempotency-Key for 23 hours, so
 a rerun replays the first signature instead of billing a new one.
 
+When the hint says that lps could not connect to the API, nothing was sent, and that run billed
+nothing. Behind a proxy (`HTTPS_PROXY`) lps cannot tell, so there it counts a request that got no
+answer as one that may have been billed.
+
 There is one exception. If the command had `--new-key` or `--new-copy` and the hint says to run it
 without that flag, leave the flag out. With it, the rerun makes a new key, which is a new, billed
 request. When the hint does not say so, this request was not billed, so keep the flag.
@@ -503,7 +507,9 @@ Your terminal does not show Unicode symbols. Set `TERM=dumb` for plain output, o
 ### A proxy or corporate network
 
 lps uses `HTTPS_PROXY` and `NO_PROXY` like other tools. A network that changes TLS
-certificates needs its root certificate in the system trust store.
+certificates needs its root certificate in the system trust store. Behind a proxy lps cannot see
+whether a request that got no answer reached the API, so it counts it as one that may have been
+billed.
 
 ### `redirect_refused` (exit 5)
 
@@ -535,14 +541,15 @@ between is answering. Unset `LPS_API_ORIGIN` to use the default.
 | `unexpected_response` | 6 | The API answered, but not with something lps can use. Check `LPS_API_ORIGIN`, then run it again. |
 | `deadline_exceeded` | 6 | `--timeout` ran out first. Pass a longer one. |
 | `idempotency_key_stale` | 6 | 23 hours or more passed between lps taking the Idempotency-Key and sending it, usually because the computer slept. Nothing was sent. Run the command again. |
-| `interrupted` | 6 | You stopped the command before the API answered. The request may still be billed. |
+| `interrupted` | 6 | You stopped the command before the API answered. The request may still be billed, unless the hint says that lps could not connect to the API. |
 | `internal_error` | 1 or 6 | Exit 1 is a fault in lps. Exit 6 is a fault in the API, so try again later. |
 | `no_error_body` | 5 or 6 | The answer had no error code, so something other than the Sign API may have sent it. |
 | `journal_error` | 1 | lps could not read, write or lock its Idempotency-Key file. Nothing was sent. If another lps is running, run the command again after it. If not, check `LPS_STATE_DIR`. |
 | `unsupported_request`, `origin_not_allowed`, `method_not_allowed`, `unsupported_media_type`, `type_mismatch`, `invalid_photo_key`, `invalid_regions_header`, `invalid_form`, `invalid_copies` | 5 | lps should not cause these. Check `LPS_API_ORIGIN` and update lps. If it still happens, report it. |
 
-An exit 6 code from `lps sign` or `lps copy` comes with exit 7 when lps knows that the key belongs to
-a starter workspace. A rerun there can spend another starter signature.
+An exit 6 code from `lps sign` or `lps copy` comes with exit 7 when the request may have been billed
+and lps finds that the key belongs to a starter workspace. A rerun there can spend another starter
+signature.
 
 ## Reporting a problem
 

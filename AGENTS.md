@@ -30,8 +30,14 @@ Lens Proof Sign API. `CLAUDE.md` imports this file.
   passed `--new-key` or `--idempotency-key`. The journal follows the API's published key
   rules (https://sign.lensproof.app/docs/limits); its transition table is `TestTransitions`.
   Change the table first.
-- Treat a send as possibly billed unless the API refused it before admission (401, 402,
-  403, 409, 429, 503 `server_busy`). When unsure, say billed: it only shortens the window.
+- Treat a send as possibly billed unless one of these is sure. It never left the computer
+  (`api.Error.NotSent`: no proxy, and no connection was ever handed to the request). Or the API
+  refused it before admission (https://sign.lensproof.app/docs/limits): 401, 402, 403, 404,
+  405, 429, 503 `server_busy`, 415 `unsupported_media_type`, a 400 for a query string, an extra
+  header, a photo key or an AI disclosure, and on `/v1/sign` only, 503 `service_unavailable`.
+  A 409 counts only when it says that the API already holds the key (`idempotency_key_in_use`,
+  `idempotency_key_used`, `idempotency_replay_limit`). When unsure, say billed: it only shortens
+  the window.
 - Keep `skills/lps/SKILL.md` to commands and flags the binary has. `skill_test.go` enforces it.
 - Never add retries outside the published table.
 - No third-party Go modules. The standard library covers HTTP, flags, JSON, and tests.

@@ -267,12 +267,12 @@ not have to write them yourself.
   within 23 hours sends the same key, and for an approved organization the API replays a
   billed signature at no charge. Past that window, or once a starter workspace has answered,
   signing the file again exits `7` and sends nothing until you pass `--new-key`, which is
-  billed. Starter workspaces ignore the key and bill every request, so the CLI does not
-  retry there, and before it resends a key that may already be billed it asks `/v1/usage`
-  which kind of workspace this is. If usage cannot answer, it sends nothing (exit `6`). Your
-  own `--idempotency-key` gets the same check before every send and is refused for a starter
-  workspace. An "approved" answer is remembered for 24 hours per API origin and key ID, so a
-  batch makes about one usage call; a starter answer is never remembered. The marker lives in
+  billed. Starter workspaces ignore the key and bill every request, so there the CLI retries
+  only a request that cannot have been billed, and before it resends a key that may already be
+  billed it asks `/v1/usage` which kind of workspace this is. If usage cannot answer, it sends
+  nothing (exit `6`). Your own `--idempotency-key` gets the same check before every send and is
+  refused for a starter workspace. An "approved" answer is remembered for 24 hours per API origin
+  and key ID, so a batch makes about one usage call; a starter answer is never remembered. The marker lives in
   the state folder, so without a writable one every caller-key send asks usage, which allows
   30 reads a minute.
 - **The saved keys are in the state folder.** It is `~/Library/Application Support/lps/state` on

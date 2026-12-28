@@ -8,16 +8,24 @@ package api
 //   - It treats a body cut off mid-download as a signed file.
 //   - It follows a redirect and sends the key to another host.
 //   - It sends a header the API refuses (400), such as Origin or Content-Disposition.
+//   - It says that a request never left the computer when it may have, or that it may have
+//     when there was never a connection, and the user is told the wrong thing about a bill.
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -410,5 +418,120 @@ func TestProgressReportsUploadThenWaitThenDownload(t *testing.T) {
 	}
 	if r := s.requests()[0]; r.body != "JPEGBYTES" || r.header.Get("Transfer-Encoding") != "" {
 		t.Fatalf("body %q, chunked %q: the counted body must keep its length", r.body, r.header.Get("Transfer-Encoding"))
+	}
+}
+
+// closedPort is an address that refuses connections.
+func closedPort(t *testing.T) string {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.Close()
+	return l.Addr().String()
+}
+
+func TestNotSentIsOnlyForARequestThatNeverHadAConnection(t *testing.T) {
+	untrusted := httptest.NewUnstartedServer(http.NotFoundHandler())
+	untrusted.Config.ErrorLog = log.New(io.Discard, "", 0)
+	untrusted.StartTLS()
+	defer untrusted.Close()
+	refusing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden) // to CONNECT
+	}))
+	defer refusing.Close()
+	hanging := newStub(t, step{hangUp: true})
+	var major atomic.Int32
+	h2 := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		major.Store(int32(r.ProtoMajor))
+		io.Copy(io.Discard, r.Body)
+		panic(http.ErrAbortHandler) // hang up after the request
+	}))
+	h2.EnableHTTP2 = true
+	h2.StartTLS()
+	defer h2.Close()
+
+	closed := closedPort(t)
+	through := func(proxy string) *http.Client {
+		u, err := url.Parse(proxy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(u)}}
+	}
+	noDNS := &net.Dialer{Resolver: &net.Resolver{PreferGo: true, Dial: func(context.Context, string, string) (net.Conn, error) {
+		return nil, errors.New("no network")
+	}}}
+	for name, tc := range map[string]struct {
+		origin  string
+		http    *http.Client
+		notSent bool
+	}{
+		"the port is closed":                      {"http://" + closed, nil, true},
+		"the name does not resolve":               {"http://lps.invalid", &http.Client{Transport: &http.Transport{DialContext: noDNS.DialContext}}, true},
+		"the TLS handshake fails":                 {untrusted.URL, nil, true},
+		"hung up after the request":               {hanging.srv.URL, nil, false},
+		"hung up after the request, over HTTP/2":  {h2.URL, h2.Client(), false},
+		"through a proxy that is not there":       {"https://lps.invalid", through("http://" + closed), false},
+		"through a proxy that refuses the tunnel": {"https://lps.invalid", through(refusing.URL), false},
+		"through a transport that reports no connection": {"http://lps.invalid", &http.Client{Transport: fakeTransport(func(*http.Request) (*http.Response, error) {
+			return nil, errors.New("lost")
+		})}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := &Client{Origin: tc.origin, Auth: stubAuth, HTTP: tc.http, MaxAttempts: 1}
+			_, err := c.Do(context.Background(), signReq())
+			var apiErr *Error
+			if !errors.As(err, &apiErr) || apiErr.Status != 0 {
+				t.Fatalf("err = %v", err)
+			}
+			if apiErr.NotSent != tc.notSent {
+				t.Fatalf("NotSent = %v for %v", apiErr.NotSent, err)
+			}
+		})
+	}
+	if major.Load() != 2 {
+		t.Fatalf("the HTTP/2 case spoke HTTP/%d", major.Load())
+	}
+}
+
+// net/http sends some requests again by itself when a kept connection breaks. When it then cannot
+// dial, the error names the dial, and the request has left this computer all the same.
+func TestARequestThatNetHTTPSentAgainIsNotCalledUnsent(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	go func() {
+		conn, err := l.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		r := bufio.NewReader(conn)
+		if _, err := http.ReadRequest(r); err != nil {
+			return
+		}
+		io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK")
+		http.ReadRequest(r)
+		l.Close() // before conn, so that the next dial is refused
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	c := &Client{Origin: "http://" + l.Addr().String(), HTTP: &http.Client{Transport: &http.Transport{}}, MaxAttempts: 1}
+	// With no body and an Idempotency-Key, net/http may send the request again.
+	req := Request{Method: "POST", Path: "/v1/sign", Header: map[string]string{"Idempotency-Key": "key-1"}}
+	if _, err := c.Do(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.Do(ctx, req)
+	var apiErr *Error
+	var op *net.OpError
+	if !errors.As(err, &apiErr) || !errors.As(err, &op) || op.Op != "dial" {
+		t.Fatalf("net/http did not dial again: %v", err)
+	}
+	if apiErr.NotSent {
+		t.Fatalf("NotSent for a request the server read: %v", err)
 	}
 }

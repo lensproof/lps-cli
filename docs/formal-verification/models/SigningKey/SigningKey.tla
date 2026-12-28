@@ -148,7 +148,7 @@ Sent(r) == [run[r] EXCEPT !.sends = @ + 1]
 Exposed(r) == [Sent(r) EXCEPT !.exposed = TRUE]
 CanSend(r) == run[r].pc = "send" /\ run[r].sends < MaxSends
 
-Refused(r) == \* 401, 402, 403, 409, 429 or 503 server_busy: before admission
+Refused(r) == \* no connection, or a refusal before admission, as maybeAdmitted lists them
   /\ CanSend(r) /\ Set(r, [Sent(r) EXCEPT !.pc = "refused"])
   /\ UNCHANGED <<entry, minted, asks, now, ws, srv, lock, starts, crashes>>
 Answered(r) == \* the file came, and it was written, or it could not be

@@ -268,7 +268,7 @@ func runCopy(ctx context.Context, c *cmd, args []string) (map[string]any, *failu
 			hint("Fix the problem, then " + again)
 	}
 	committed = true
-	if err := j.DeliveredCopy(id, lease.Key, copyID, final, starter); err != nil {
+	if err := j.DeliveredCopy(id, lease.Key, copyID, path, starter); err != nil {
 		c.note(fmt.Sprintf("The journal could not be updated: %v.", err))
 	}
 
