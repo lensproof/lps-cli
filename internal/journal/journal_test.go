@@ -249,9 +249,10 @@ func TestAKeyThatIsChosenAgainAfterARunDied(t *testing.T) {
 }
 
 // A key is chosen while a run with --new-key is on its way, and the API then refuses the new key. The choice still
-// came after every older key: its answer makes it the one that counts, and without an answer it is a question.
+// came after every older key: its answer makes it the one that counts, and without an answer it is a question. It
+// stays one when the key is chosen again and refused, because the run that died may have been billed.
 func TestAChoiceOutlivesTheKeyThatItWasChosenOver(t *testing.T) {
-	for _, answered := range []bool{true, false} {
+	for _, choice := range []string{"answered", "died", "died, then refused"} {
 		j, _, _ := open(t)
 		var keys []string
 		for _, more := range []bool{false, true, true} {
@@ -263,17 +264,25 @@ func TestAChoiceOutlivesTheKeyThatItWasChosenOver(t *testing.T) {
 				j.Outcome("f", l.Key, true)
 			}
 		}
-		if err := j.Sending(t.Context(), "f", keys[0]); err != nil {
-			t.Fatal(err)
+		send := func() {
+			if err := j.Sending(t.Context(), "f", keys[0]); err != nil {
+				t.Fatal(err)
+			}
+		}
+		send()
+		if choice == "died, then refused" {
+			send()
+			j.Outcome("f", keys[0], false)
 		}
 		j.Outcome("f", keys[2], false)
+		answered := choice == "answered"
 		if answered {
 			j.Outcome("f", keys[0], true)
 		}
 		l, err := j.Acquire(t.Context(), "f", false)
 		var nk *NeedsNewKeyError
 		if asks := errors.As(err, &nk) && nk.TwoKeys; asks == answered || answered && l.Key != keys[0] {
-			t.Errorf("answered %v: %+v %v, and the keys were %v", answered, l, err, keys)
+			t.Errorf("the choice %s: %+v %v, and the keys were %v", choice, l, err, keys)
 		}
 	}
 }
