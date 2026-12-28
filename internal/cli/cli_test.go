@@ -902,8 +902,11 @@ func TestNeedsNewKeyNamesThePreviousKey(t *testing.T) {
 		t.Fatalf("exit %d %s", code, h.stdout.String())
 	}
 	e := h.json()["error"].(map[string]any)
-	if e["previousIdempotencyKey"] != first || !strings.Contains(e["hint"].(string), "--idempotency-key "+first) {
+	if e["previousIdempotencyKey"] != first {
 		t.Fatalf("error = %v", e)
+	}
+	if exit := h.run("sign", in, "--idempotency-key", first, "--json"); exit != exitNeedsNewKey || strings.Contains(e["hint"].(string), "--idempotency-key") {
+		t.Fatalf("lps does not send so old a key (exit %d), so the hint does not offer it: %v", exit, e["hint"])
 	}
 }
 
@@ -1349,13 +1352,14 @@ func TestAStarterWorkspaceRetriesAnUnavailableService(t *testing.T) {
 	}
 }
 
-// Both codes say that the API holds the key as billed, also when lps saw no send of it admitted.
+// With these the API holds the key as billed, also when lps saw no send of it admitted. It reads the file before
+// it says type_mismatch, and that counts.
 func TestAKeyTheAPIHoldsAsBilledIsRecordedAsSent(t *testing.T) {
-	for _, code := range []string{"idempotency_key_used", "idempotency_replay_limit"} {
+	for code, status := range map[string]int{"idempotency_key_used": 409, "idempotency_replay_limit": 409, "type_mismatch": 415} {
 		t.Run(code, func(t *testing.T) {
 			api := newAPI(t,
 				reply{status: 429, code: "rate_limited_per_day", headers: map[string]string{"Retry-After": "600"}},
-				reply{status: 409, code: code},
+				reply{status: status, code: code},
 				reply{body: signedJPEG})
 			h := newHarness(t, api)
 			in := h.file("a.jpg", jpeg)

@@ -69,13 +69,14 @@ func (e entry) sent() bool { return e.maybeSent() || !e.DeliveredAt.IsZero() }
 // before the others.
 func (e entry) unasked(other entry, same bool) (found entry, ask bool) {
 	for _, o := range append([]entry{other}, other.Others...) {
-		if slices.Contains(e.Beside, o.Key) {
+		chosen := o.ChosenOver == e.Key || slices.Contains(o.Unanswered, e.Key) // and nobody knows whether the API took it
+		if slices.Contains(e.Beside, o.Key) && !chosen {
 			continue
 		}
 		if same && !o.DeliveredAt.IsZero() {
 			return o, true
 		}
-		if !ask && !slices.Contains(o.Beside, e.Key) {
+		if !ask && (chosen || !slices.Contains(o.Beside, e.Key)) {
 			found, ask = o, true
 		}
 	}
@@ -85,8 +86,90 @@ func (e entry) unasked(other entry, same bool) (found entry, ask bool) {
 // all gives every key of e as an entry of its own, the one that counts first. As in Others, none has a Copy.
 func (e entry) all() []entry {
 	own := e
-	own.Others, own.Copy, own.KeyID = nil, "", ""
+	own.Others, own.Copy, own.KeyID, own.Gone = nil, "", "", nil
 	return append([]entry{own}, e.Others...)
+}
+
+// holding is e with the sends of list, the one that counts first.
+func (e entry) holding(list []entry) entry {
+	top := list[0]
+	top.Copy, top.KeyID, top.Gone, top.Others = e.Copy, e.KeyID, e.Gone, list[1:]
+	return top
+}
+
+// counts is e once the API may have taken the send of a key that the user chose. The key goes before the one that
+// it was chosen over. A newer one that has replaced that one since stays first.
+func (e entry) counts(key string) entry {
+	list := e.all()
+	i := slices.IndexFunc(list, func(o entry) bool { return o.Key == key })
+	chosen := list[i]
+	list = slices.Delete(list, i, i+1)
+	over := slices.IndexFunc(list, func(o entry) bool { return o.Key == chosen.ChosenOver })
+	chosen.ChosenOver, chosen.Unanswered = "", nil
+	if over >= 0 {
+		i = min(i, over)
+	}
+	if i > 0 {
+		for _, o := range list[i:] {
+			chosen.besides(o.Key)
+		}
+		return e.holding(slices.Insert(list, i, chosen))
+	}
+	chosen.Copy, chosen.KeyID, chosen.Gone = e.Copy, e.KeyID, e.Gone
+	if len(list) > 0 {
+		chosen.takesOver(e.holding(list))
+	}
+	return chosen
+}
+
+// takesOver makes e, whose key the user chose or asked for, the one that counts instead of old.
+func (e *entry) takesOver(old entry) {
+	kept := old.kept(nil)
+	e.replaces(kept)
+	e.Gone = old.Gone
+	for _, o := range old.all() {
+		if o.settle(); o.sent() && !slices.ContainsFunc(kept, func(k entry) bool { return k.Key == o.Key }) {
+			e.Gone = append(e.Gone, goneKey{o.Key, o.ExposedAt, o.AgeUnknown})
+		}
+	}
+	for _, o := range e.Gone {
+		e.besides(o.Key)
+	}
+}
+
+func (e *entry) besides(key string) {
+	if !slices.Contains(e.Beside, key) {
+		e.Beside = append(e.Beside, key)
+	}
+}
+
+// kept are the sends of e that count after a new key is asked for: the last one, the ones before it while
+// each later one waits for its answer, the newest that was delivered, and each one that nobody was asked about
+// beside another send. near are the sends of other entries that may be of the same copy.
+func (e entry) kept(near []entry) (kept []entry) {
+	own := e.all()
+	newest := slices.IndexFunc(own, func(o entry) bool { return !o.DeliveredAt.IsZero() })
+	waiting := true // for the answer of every newer one: they can all be refused yet
+	for i, o := range own {
+		unasked := slices.ContainsFunc(slices.Concat(own, near), func(k entry) bool {
+			_, ask := k.unasked(o, false)
+			return ask && k.Key != o.Key
+		})
+		if o.sent() && (waiting || i == newest || unasked) {
+			kept = append(kept, o)
+		}
+		waiting = waiting && o.ExposedAt.IsZero() && o.DeliveredAt.IsZero()
+	}
+	return kept
+}
+
+// replaces puts the sends that e takes the place of in its Others. The user chose e's key, so no question
+// about them is left.
+func (e *entry) replaces(kept []entry) {
+	e.Others = kept
+	for _, o := range kept {
+		e.besides(o.Key)
+	}
 }
 
 // before says which of two entries for one copy counts. One that was never billed gives way to one
@@ -108,7 +191,7 @@ func (e entry) before(other entry) bool {
 func merge(a, b entry) entry {
 	var all []entry
 	for _, e := range slices.Concat([]entry{a, b}, a.Others, b.Others) {
-		e.Others = nil
+		e.Others, e.Gone = nil, nil
 		if i := slices.IndexFunc(all, func(o entry) bool { return o.Key == e.Key }); i < 0 {
 			all = append(all, e)
 		} else if e.before(all[i]) {
@@ -136,6 +219,11 @@ func merge(a, b entry) entry {
 			top.Others = append(top.Others, e)
 		}
 	}
+	for _, g := range slices.Concat(a.Gone, b.Gone) {
+		if !slices.ContainsFunc(all, func(o entry) bool { return o.Key == g.Key }) && !slices.Contains(top.Gone, g) {
+			top.Gone = append(top.Gone, g)
+		}
+	}
 	return top
 }
 
@@ -153,6 +241,7 @@ func (e entry) with(other entry) entry {
 		e.DeliveredAt, e.Output, e.Once, e.CopyID = other.DeliveredAt, other.Output, other.Once, other.CopyID
 	}
 	e.Starter = e.Starter || other.Starter
+	e.AgeUnknown = e.AgeUnknown && other.AgeUnknown
 	return e
 }
 
@@ -183,9 +272,7 @@ func (j *Journal) lockCopies(ctx context.Context) (unlock func(), err error) {
 }
 
 // Found is where the entry of a copy is, or will be, and the keys of the other sent entries of its
-// photo. kept are the sends of the entry itself that count after a new copy is asked for: the last one,
-// the ones before it while each later one waits for its answer, the newest that made a copy, and each one that
-// nobody was asked about beside another send.
+// photo. kept are the sends of the entry itself that count after a new copy is asked for.
 type Found struct {
 	ID     string
 	beside []string
@@ -263,7 +350,7 @@ func (j *Journal) FindCopy(ctx context.Context, c Copy, recorded func(copyID str
 			best, mine = merge(best, e), append(mine, name)
 		case same && e.sent():
 			e.settle()
-			unclear = &NeedsNewKeyError{Key: e.Key, OtherPhotoKey: true, Given: bare != "", Reusable: j.now().Sub(e.ExposedAt) < ReuseWindow, Delivered: !e.DeliveredAt.IsZero(), Output: e.Output, FirstSentAt: e.ExposedAt}
+			unclear = &NeedsNewKeyError{Key: e.Key, OtherPhotoKey: true, Given: bare != "", Reusable: Reusable(e.ExposedAt, j.now()), Delivered: !e.DeliveredAt.IsZero(), Output: e.Output, FirstSentAt: e.ExposedAt}
 		case !known && c.Key != nil && e.KeyID == c.Key.ID():
 			unclear = &NeedsNewKeyError{Corrupt: true, File: path}
 		case !known && (e.maybeSent() || !e.DeliveredAt.IsZero() && !recorded(e.CopyID)):
@@ -301,23 +388,11 @@ func (j *Journal) FindCopy(ctx context.Context, c Copy, recorded func(copyID str
 			return found, unlock, question
 		}
 	}
-	own := best.all()
-	sent := slices.Clone(own)
+	var near []entry
 	for _, n := range beside {
-		sent = append(sent, n.all()...)
+		near = append(near, n.all()...)
 	}
-	newest := slices.IndexFunc(own, func(o entry) bool { return !o.DeliveredAt.IsZero() })
-	waiting := true // for the answer of every newer one: they can all be refused yet
-	for i, o := range own {
-		unasked := slices.ContainsFunc(sent, func(k entry) bool {
-			_, ask := k.unasked(o, false)
-			return ask && k.Key != o.Key
-		})
-		if o.sent() && (waiting || i == newest || unasked) {
-			found.kept = append(found.kept, o)
-		}
-		waiting = waiting && o.ExposedAt.IsZero() && o.DeliveredAt.IsZero()
-	}
+	found.kept = best.kept(near)
 	id := c.Photo + "-" + NewKey()
 	if len(mine) > 0 && mine[0] != c.Open {
 		id, mine = mine[0], mine[1:]
@@ -353,10 +428,7 @@ func (j *Journal) AcquireCopy(found Found, c Copy, newKey bool) (Lease, error) {
 		}
 		e.Beside = found.beside // no send of this key counts yet, so FindCopy has asked about these
 		if newKey {
-			e.Others = found.kept
-			for _, o := range found.kept {
-				e.Beside = append(e.Beside, o.Key)
-			}
+			e.replaces(found.kept)
 		}
 	})
 }

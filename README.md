@@ -271,9 +271,12 @@ not have to write them yourself.
   only a request that cannot have been billed, and before it resends a key that may already be
   billed it asks `/v1/usage` which kind of workspace this is. If usage cannot answer, it sends
   nothing (exit `6`). Your own `--idempotency-key` gets the same check before every send and is
-  refused for a starter workspace. An "approved" answer is remembered for 24 hours per API origin
-  and key ID, so a batch makes about one usage call; a starter answer is never remembered. The marker lives in
-  the state folder, so without a writable one every caller-key send asks usage, which allows
+  refused for a starter workspace. lps saves it when it sends it, so a later run knows of that
+  signature. A key that lps had not seen can be older than lps knows, so a later run without the flag
+  exits `7` and names it, and does not send it by itself. When the API does not count the request, the
+  file's key stays as it was. An "approved" answer is remembered for 24 hours per API origin and
+  key ID, so a batch makes about one usage call; a starter answer is never remembered. The marker
+  lives in the state folder, so without a writable one every caller-key send asks usage, which allows
   30 reads a minute.
 - **The saved keys are in the state folder.** It is `~/Library/Application Support/lps/state` on
   macOS and `$XDG_STATE_HOME/lps` or `~/.local/state/lps` on Linux, and `LPS_STATE_DIR` names

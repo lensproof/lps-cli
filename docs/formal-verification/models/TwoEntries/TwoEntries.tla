@@ -139,7 +139,7 @@ ListFor(w) ==
   LET S == {n \in Ways \ {w} : ListHasAll \/ Same(w, n) \/ ~Known(w, n)} IN
   IF ListHasEveryKey THEN SentKeys(S) ELSE {here[n].key : n \in {n \in S : Sent(here[n])}}
 
-\* Found.kept: what --new-copy keeps of the entry that it replaces, in the same order.
+\* entry.kept: what --new-copy keeps of the entry that it replaces, in the same order.
 KeptOf(w) ==
   LET all == All(here[w])
       near == UNION {Elems(All(here[n])) : n \in {n \in Ways : n = w \/ (Sent(here[n]) /\ (Same(w, n) \/ ~Known(w, n)))}}

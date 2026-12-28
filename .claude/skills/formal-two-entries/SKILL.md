@@ -66,7 +66,7 @@ not know:
 3. The command with `--photo-key-from` runs again. The only other entry lists its key, so lps does not ask. The API does not
    know that key and bills it.
 
-Now `--new-copy` puts the replaced keys that still count in `Others` of the new entry (`Found.kept`): the last send, the ones
+Now `--new-copy` puts the replaced keys that still count in `Others` of the new entry (`entry.kept`): the last send, the ones
 before it for as long as every later one waits for its answer, the newest one that made a copy, and each one that nobody was asked
 about beside another send. The rest is dropped, so an entry does not grow with every copy. When the API refuses the new copy,
 `Journal.update` brings the last send back, and a rerun is about that one. `mutant-new-copy-forgets` is the old behavior. The Go tests are `TestNewCopyDoesNotForgetAKeyThatNobodyWasAskedAbout` and

@@ -115,6 +115,7 @@ func runSign(ctx context.Context, c *cmd, args []string) (map[string]any, *failu
 	// send of it that may have been admitted, which only the journal knows.
 	keyTaken := c.env.Now()
 	var exposedAt time.Time
+	var saved *journal.Journal // for the caller's key, which has no entry until it is sent
 	if idemKey == "" {
 		var err error
 		if j, err = c.journal(ctx); err != nil {
@@ -131,6 +132,9 @@ func runSign(ctx context.Context, c *cmd, args []string) (map[string]any, *failu
 			return nil, fail(exitInternal, "journal_error", fmt.Sprintf("%v. Nothing was sent.", err))
 		}
 		idemKey, reused, exposed, exposedAt = lease.Key, lease.Reused, lease.Exposed, lease.ExposedAt
+	} else if saved, _ = c.journal(ctx); saved != nil {
+		// Without a state folder there is no record, and the caller keeps the key.
+		exposedAt = saved.FirstSent(id, idemKey)
 	}
 	c.extra["idempotencyKey"] = idemKey
 	c.extra["input"] = input
@@ -153,10 +157,18 @@ func runSign(ctx context.Context, c *cmd, args []string) (map[string]any, *failu
 		again = dropNewKeyHint
 	}
 	if f != nil {
-		if newKey && f.exit == exitTryLater && f.exposed {
-			f.Hint = dropNewKeyHint + stateless
+		if newKey && f.exit == exitTryLater && f.Hint != unsentHint {
+			f.Hint = refusedNewKeyHint
+			if f.exposed {
+				f.Hint = dropNewKeyHint + stateless
+			}
+		} else if newKey && f.exposed && f.exit != exitNeedsNewKey {
+			f.Hint = strings.TrimSpace(f.Hint + " An earlier attempt of this run may have been billed. " + dropNewKeyHint)
 		}
 		return nil, f
+	}
+	if callerKey {
+		j = saved
 	}
 
 	if got, ok := formats.Sniff(res.Body); !ok || got.ID != format.ID {
@@ -275,6 +287,8 @@ func forgottenKeyHint(callerKey bool) string {
 
 const dropNewKeyHint = "Run the same command again without --new-key. It then uses the Idempotency-Key that lps saved; with --new-key it would be a new, billed signature."
 
+const refusedNewKeyHint = "This run billed nothing. Run the same command again, unchanged."
+
 // rerunHint is what to do after an answer that may have been billed was lost.
 const rerunHint = "Run the same command again, unchanged. It sends the same Idempotency-Key, so for an approved organization a billed signature is replayed without a second charge. A starter workspace bills every request."
 
@@ -327,8 +341,12 @@ func needsNewKey(nk *journal.NeedsNewKeyError) *failure {
 		}
 	case nk.Starter:
 		f.Hint = "Run lps usage to see whether a starter signature was spent. If you mean to sign it again, add --new-key."
+	case nk.AgeUnknown:
+		f.Hint = "The API keeps a key for 24 hours and then bills it as new. If you first used it less than a day ago, --idempotency-key " + nk.Key + " is a free replay for an approved organization, once. Run lps usage to see what was billed. --new-key signs again with a new key, and that is billed."
+	case nk.Ahead:
+		f.Hint = "An earlier run sent this file and may have been billed. If the clock of this computer is wrong, set it right and run this again. If not, run lps usage to see what was billed. --new-key signs again with a new key, and that is billed."
 	default:
-		f.Hint = "An earlier run sent this file more than 23 hours ago and may have been billed. --idempotency-key " + nk.Key + " resends that key: the API replays it free within 24 hours of its billed request, and bills it after. --new-key signs again with a new key."
+		f.Hint = "An earlier run sent this file 23 hours ago or more and may have been billed. The API keeps a key for 24 hours and then bills it as new. Run lps usage to see what was billed. --new-key signs again with a new key, and that is billed."
 	}
 	return f
 }
@@ -397,7 +415,7 @@ func (c *cmd) sendBilled(ctx context.Context, client api.Client, j *journal.Jour
 	// The API keeps a key for a day, and then bills it as new, so a key this old is not sent
 	// even when nothing here saw it admitted: another run on the same file may have sent it.
 	// Round(0) makes the age wall time, because Go's monotonic clock stops while a computer sleeps.
-	tooOld := func() bool { return c.env.Now().Round(0).Sub(since) >= journal.ReuseWindow }
+	tooOld := func() bool { return !journal.Reusable(since, c.env.Now().Round(0)) }
 	if exposed {
 		// An earlier run may have been billed for this key. An approved organization gets a
 		// free replay, but a starter workspace bills every request, so learn which this is
@@ -435,10 +453,12 @@ func (c *cmd) sendBilled(ctx context.Context, client api.Client, j *journal.Jour
 			return nil, f
 		}
 	}
-	// exposed also remembers that some attempt in this run may have been billed. Only the
-	// last attempt's error comes back, and a refusal there must not erase an earlier attempt.
+	// sent remembers that some attempt in this run may have been billed. Only the last attempt's
+	// error comes back, and a refusal there must not erase an earlier attempt. What an earlier run
+	// sent is in the journal already, and what a caller says of their key is not known to be so.
+	sent := false
 	client.MayRetry = func(ctx context.Context, e *api.Error) bool {
-		exposed = exposed || maybeAdmitted(req.Path, e)
+		sent = sent || maybeAdmitted(req.Path, e)
 		if tooOld() {
 			return false
 		}
@@ -465,6 +485,13 @@ func (c *cmd) sendBilled(ctx context.Context, client api.Client, j *journal.Jour
 		f.PreviousKey = idemKey
 		return nil, f
 	}
+	if callerKey {
+		if cache != nil && cache.Sending(ctx, id, idemKey) == nil {
+			j = cache
+		} else {
+			c.note("This Idempotency-Key could not be saved in the state folder. Keep it: a later run without it does not know of this signature, and would be billed.")
+		}
+	}
 	res, err := client.Do(ctx, req)
 	if err != nil {
 		var apiErr *api.Error
@@ -472,10 +499,10 @@ func (c *cmd) sendBilled(ctx context.Context, client api.Client, j *journal.Jour
 			return nil, fail(exitInternal, "internal_error", err.Error())
 		}
 		failure := apiFailure(apiErr, ctx)
-		exposed = exposed || maybeAdmitted(req.Path, apiErr)
-		failure.exposed = exposed
+		sent = sent || maybeAdmitted(req.Path, apiErr)
+		exposed, failure.exposed = exposed || sent, sent
 		if j != nil {
-			j.Outcome(id, idemKey, exposed)
+			j.Outcome(id, idemKey, sent)
 		}
 		switch {
 		case workspace == "trial":

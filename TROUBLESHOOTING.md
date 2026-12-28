@@ -119,12 +119,26 @@ one starter signature.
 
 Signing this file again would be a new, billed signature. Add `--new-key` only if you mean
 to sign it again and pay for it. For `lps copy` the flag is `--new-copy`.
+
+The API does not count every refusal. The hint then says "This run billed nothing" or "nothing was sent", or the
+code is one such as `unauthorized`, `billing_hold` or `customer_paused`. The new key was then not used, and a run
+without the flag is again about the signature from before. After any other failure, a run without the flag sends
+the new key, and that can be billed.
+
 `idempotency_replay_limit` clears at 00:00 UTC.
+
+`lps sign` also says `needs_new_key` when you gave the key with `--idempotency-key` and lps had not seen it
+before. The hint names the key. Sending it again is free for an approved organization within 24 hours of its
+first use, wherever that was.
+
+lps counts the age of a key with this computer's clock. If the clock was ahead when a file was sent and you set
+it right since, wait for the time that lps saved, or run `lps usage` first. More than a day after the send, a key
+can look younger than it is, and sending it again is then billed.
 
 Both commands say `needs_new_key` when a file was sent with more than one `Idempotency-Key` and lps
 cannot tell which of them was billed. This happens when an lps before v0.7.0 and a later one send the
-same file at the same time. Nothing is sent. `lps usage` shows how much was billed, but not for which
-key. For `lps sign`, the hint names the keys that can still be free. `--idempotency-key` with a key
+same file at the same time, or when a run with `--idempotency-key` was stopped. Nothing is sent.
+`lps usage` shows how much was billed, but not for which key. For `lps sign`, the hint names the keys that can still be free. `--idempotency-key` with a key
 that was billed is a free replay for an approved organization, and with a key that was not billed it
 is a new, billed signature. A copy can only be made again with `--new-copy`, which is billed. Update
 every lps on the computer, so that this does not come back.
@@ -139,8 +153,9 @@ key and does not ask about the same entries again. But when you have made the co
 or without `--photo-key-from`, it says `copy_exists` and names that copy or its file. An entry that lps
 v0.7.2 or earlier wrote can ask once more.
 
-When the API refuses `--new-copy`, nothing was made. Without `--new-copy`, the command is again about the
-copy from before. Run it with `--new-copy` again for a new one.
+When the API refuses `--new-copy` without counting it, as above, a run without `--new-copy` is again about the
+copy from before. Run it with `--new-copy` again for a new one. After any other failure, a run without
+`--new-copy` makes the new copy, and that can be billed.
 
 `--new-copy` answers the question for the command that you add it to. The other of the two commands can
 still ask, because its key may never have been billed. Use the copy that `--new-copy` made. Add

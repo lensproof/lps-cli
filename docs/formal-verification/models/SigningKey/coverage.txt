@@ -3,4 +3,4 @@ internal/api/client.go
 internal/cli/sign.go
 internal/journal/copies.go
 internal/journal/journal.go
-sha256:9ec5ebcfe00fc092439c89e205b73a7aff52addfa0d07ed1718b8f48833873d1
+sha256:fd5bcf964a743c304823dfa5cb9fc8c188726fead48ff84bbd66203ec2666048

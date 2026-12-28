@@ -180,7 +180,7 @@ API would refuse for those reasons is never sent.
 Each file gets one Idempotency-Key, kept on disk for 23 hours from the first send. Running
 the same command again after a lost answer, a crash, or a timeout sends the same key, so an
 approved organization's billed signature is replayed free. A starter workspace bills every
-request, so the CLI does not retry there. Signing a file again after its key's window, or
+request, so there the CLI retries only what cannot have been billed. Signing a file again after its key's window, or
 after a starter signature was delivered, exits 7 until you add --new-key. The API accepts
 no title, author, or other metadata, so the CLI has no flags for them.
 

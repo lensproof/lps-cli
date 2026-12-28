@@ -168,7 +168,7 @@ func TestAKeyThatIsTooOldIsNotOfferedAsFree(t *testing.T) {
 	for _, step := range []struct {
 		now   time.Time
 		fresh []string
-	}{{t0.Add(ReuseWindow), []string{here}}, {t0.Add(ReuseWindow + time.Second), nil}} {
+	}{{t0.Add(ReuseWindow), []string{here}}, {t0.Add(ReuseWindow + time.Second), nil}, {t0.Add(-72 * time.Hour), nil}} { // the last after the clock was set back
 		c.now = step.now
 		_, err := j.Acquire(context.Background(), "f", false)
 		var nk *NeedsNewKeyError
@@ -229,15 +229,20 @@ func TestAStarterWorkspaceIsNotOfferedAnotherKey(t *testing.T) {
 	}
 }
 
-func TestANewKeyGivesUpEveryOtherOne(t *testing.T) {
-	j, _, _, _, _ := inBoth(t, false)
-	l, err := j.Acquire(context.Background(), "f", true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	outcome(t, j, l.Key, false)
-	if again := acquire(t, j, "f"); again.Key != l.Key || again.Exposed {
-		t.Errorf("%+v, want key %s, never sent", again, l.Key)
+// A new key answers the question about the two others, unless the API refuses it.
+func TestANewKeyGivesUpEveryOtherOneOnceItIsSent(t *testing.T) {
+	for _, sent := range []bool{true, false} {
+		j, _, _, _, _ := inBoth(t, false)
+		l, err := j.Acquire(context.Background(), "f", true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		outcome(t, j, l.Key, sent)
+		again, err := j.Acquire(context.Background(), "f", false)
+		var nk *NeedsNewKeyError
+		if sent && (err != nil || again.Key != l.Key) || !sent && (!errors.As(err, &nk) || !nk.TwoKeys) {
+			t.Errorf("sent %v: %+v %v", sent, again, err)
+		}
 	}
 }
 

@@ -85,7 +85,7 @@ Choice(r) ==
     [] e.done -> 0
     [] e.key = 0 -> minted + 1
     [] OTHER -> e.key
-\* Found.kept, for a copy with one entry: the last send, and the newest one that made a copy. The code keeps more, and TwoEntries has the whole rule.
+\* entry.kept, for a copy with one entry: the last send, and the newest one that made a copy. The code keeps more, and TwoEntries has the whole rule.
 Kept(e) ==
   LET all == <<[e EXCEPT !.rest = <<>>]>> \o e.rest
       done == SelectSeq(all, LAMBDA o : o.done)

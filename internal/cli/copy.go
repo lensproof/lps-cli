@@ -215,6 +215,9 @@ func runCopy(ctx context.Context, c *cmd, args []string) (map[string]any, *failu
 	res, f := c.sendBilled(ctx, *client, j, id, api.Request{Method: "POST", Path: "/v1/copies", Body: data, Header: header}, lease.Exposed, cmp.Or(lease.ExposedAt, keyTaken), false, "")
 	if f != nil {
 		f.Hint = strings.ReplaceAll(f.Hint, "--new-key", "--new-copy")
+		if cf.newCopy && f.exit == exitTryLater && f.Hint != unsentHint {
+			f.Hint = refusedNewKeyHint
+		}
 		if cf.newCopy && f.exit == exitTryLater && f.exposed {
 			f.Hint = "Run the same command again without --new-copy. It then uses the Idempotency-Key that lps saved; with --new-copy it would be a new, billed copy."
 		}

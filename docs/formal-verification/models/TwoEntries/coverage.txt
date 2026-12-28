@@ -2,4 +2,4 @@
 internal/cli/copy.go
 internal/journal/copies.go
 internal/journal/journal.go
-sha256:49caeaa7836830b266aa0d91f349fc2eefec1ba30ce2c076040ea8b69c72e0f1
+sha256:5e3702443b676364d4fddb3572c7a76c493a6b5f703c62b1d515fa49ade65a99

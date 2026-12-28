@@ -4,12 +4,15 @@ package cli
 
 import (
 	"io/fs"
+	"sync"
 	"syscall"
 )
 
-// umask reads the process umask. syscall.Umask only sets and returns the old value, so it is
-// put back at once; lps does no other file creation at that moment.
-func umask() fs.FileMode {
+// umask reads the process umask, once, because syscall.Umask can only read it by setting it. Two reads at the same
+// time could leave it at 0.
+var umask = sync.OnceValue(readUmask)
+
+func readUmask() fs.FileMode {
 	old := syscall.Umask(0)
 	syscall.Umask(old)
 	return fs.FileMode(old)

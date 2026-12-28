@@ -4,6 +4,7 @@ package cli
 
 import (
 	"os"
+	"sync"
 	"syscall"
 	"testing"
 )
@@ -12,7 +13,11 @@ import (
 // grants more than the umask allows: a 0666 input under umask 077 must give a 0600 output.
 func TestOutputModeHonorsUmask(t *testing.T) {
 	old := syscall.Umask(0o077)
-	defer syscall.Umask(old)
+	umask = sync.OnceValue(readUmask)
+	defer func() {
+		syscall.Umask(old)
+		umask = sync.OnceValue(readUmask)
+	}()
 	h := newHarness(t, newAPI(t, reply{body: signedJPEG}))
 	in := h.file("a.jpg", jpeg)
 	if err := os.Chmod(in, 0o666); err != nil {

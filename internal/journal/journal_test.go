@@ -47,10 +47,10 @@ func open(t *testing.T) (*Journal, *clock, string) {
 func TestTransitions(t *testing.T) {
 	type step struct {
 		after   time.Duration // clock advance before this step
-		do      string        // acquire, acquireNew, delivered, deliveredStarter, deliveredCopy, refusedBeforeAdmission, ambiguous
-		want    string        // for acquire: "mint", "reuse", "needsNewKey"
+		do      string        // acquire, acquireNew, acquireChosen, chooseLast, chooseOld, delivered, deliveredStarter, deliveredCopy, refusedBeforeAdmission, ambiguous
+		want    string        // for acquire: "mint", "reuse", "needsNewKey", and "chosen" for a key that the user gives
 		sameKey bool          // for reuse: same key as the previous acquire
-		old     bool          // the outcome is of the key that acquireNew replaced
+		old     bool          // of the key that acquireNew or acquireChosen replaced
 	}
 	cases := []struct {
 		name  string
@@ -73,6 +73,25 @@ func TestTransitions(t *testing.T) {
 		{"a refusal of a replaced key keeps the new key's send", []step{{do: "acquire", want: "mint"}, {do: "acquireNew", want: "mint"}, {do: "refusedBeforeAdmission", old: true}, {do: "ambiguous"}, {after: 23 * time.Hour, do: "acquire", want: "needsNewKey"}}},
 		{"a delivery of a replaced key does not deliver the new one", []step{{do: "acquire", want: "mint"}, {do: "acquireNew", want: "mint"}, {do: "deliveredCopy", old: true}, {do: "ambiguous"}, {after: time.Hour, do: "acquire", want: "reuse", sameKey: true}}},
 		{"a copy's lost answer reuses its key", []step{{do: "acquire", want: "mint"}, {do: "ambiguous"}, {after: time.Hour, do: "acquire", want: "reuse", sameKey: true}}},
+		{"a refused --new-key brings the lost send back", []step{{do: "acquire", want: "mint"}, {do: "ambiguous"}, {do: "acquireNew", want: "mint"}, {do: "refusedBeforeAdmission"}, {do: "acquire", want: "reuse", sameKey: true, old: true}}},
+		{"a refused --new-key brings the delivered file back", []step{{do: "acquire", want: "mint"}, {do: "delivered"}, {do: "acquireNew", want: "mint"}, {do: "refusedBeforeAdmission"}, {after: 23 * time.Hour, do: "acquire", want: "needsNewKey"}}},
+		{"a delivered chosen key is not sent unasked, as it can be older than lps knows", []step{{do: "acquireChosen", want: "chosen"}, {do: "delivered"}, {after: time.Hour, do: "acquire", want: "needsNewKey"}}},
+		{"nor is a lost one", []step{{do: "acquireChosen", want: "chosen"}, {do: "ambiguous"}, {after: time.Hour, do: "acquire", want: "needsNewKey"}}},
+		{"a refused chosen key is not this file's key", []step{{do: "acquireChosen", want: "chosen"}, {do: "refusedBeforeAdmission"}, {after: time.Hour, do: "acquire", want: "mint"}}},
+		{"a delivered older key counts again", []step{{do: "acquire", want: "mint"}, {do: "ambiguous"}, {do: "acquireNew", want: "mint"}, {do: "delivered"}, {do: "chooseOld", want: "chosen"}, {do: "delivered"}, {do: "acquire", want: "reuse", sameKey: true}}},
+		{"a refused older key does not", []step{{do: "acquire", want: "mint"}, {do: "ambiguous"}, {do: "acquireNew", want: "mint"}, {do: "delivered"}, {do: "chooseOld", want: "chosen"}, {do: "refusedBeforeAdmission"}, {do: "acquire", want: "reuse", sameKey: true, old: true}}},
+		{"nor one whose run was killed beside a delivered file", []step{{do: "acquire", want: "mint"}, {do: "ambiguous"}, {do: "acquireNew", want: "mint"}, {do: "delivered"}, {do: "chooseOld", want: "chosen"}, {do: "acquire", want: "reuse", sameKey: true, old: true}}},
+		{"beside a lost one, that is a question", []step{{do: "acquire", want: "mint"}, {do: "ambiguous"}, {do: "acquireNew", want: "mint"}, {do: "ambiguous"}, {do: "chooseOld", want: "chosen"}, {do: "acquire", want: "needsNewKey"}}},
+		{"and it is one after each of the two was chosen", []step{{do: "acquire", want: "mint"}, {do: "ambiguous"}, {do: "acquireNew", want: "mint"}, {do: "ambiguous"}, {do: "chooseOld", want: "chosen"}, {do: "ambiguous"}, {do: "chooseOld", want: "chosen"}, {do: "ambiguous"}, {do: "chooseOld", want: "chosen"}, {do: "acquire", want: "needsNewKey"}}},
+		{"a refused one is no question", []step{{do: "acquire", want: "mint"}, {do: "ambiguous"}, {do: "acquireNew", want: "mint"}, {do: "ambiguous"}, {do: "chooseOld", want: "chosen"}, {do: "refusedBeforeAdmission"}, {do: "acquire", want: "reuse", sameKey: true, old: true}}},
+		{"a refusal does not undo the killed send before it", []step{{do: "acquire", want: "mint"}, {do: "ambiguous"}, {do: "acquireNew", want: "mint"}, {do: "ambiguous"}, {do: "chooseOld", want: "chosen"}, {do: "chooseLast", want: "chosen"}, {do: "refusedBeforeAdmission"}, {do: "acquire", want: "needsNewKey"}}},
+		{"--new-key during the send of a chosen key counts after it", []step{{do: "acquire", want: "mint"}, {do: "ambiguous"}, {do: "acquireNew", want: "mint"}, {do: "ambiguous"}, {do: "chooseOld", want: "chosen"}, {do: "acquireNew", want: "mint"}, {do: "ambiguous"}, {do: "ambiguous", old: true}, {do: "acquire", want: "reuse", sameKey: true}}},
+		{"a chosen key keeps the age of a send that was killed", []step{{do: "acquire", want: "mint"}, {after: 20 * time.Hour, do: "chooseLast", want: "chosen"}, {do: "delivered"}, {after: 3 * time.Hour, do: "acquire", want: "needsNewKey"}}},
+		{"a chosen key takes the place of one that was never sent", []step{{do: "acquire", want: "mint"}, {do: "refusedBeforeAdmission"}, {do: "acquireChosen", want: "chosen"}, {do: "ambiguous"}, {after: 23 * time.Hour, do: "acquire", want: "needsNewKey"}}},
+		{"a refused chosen key brings the lost send back", []step{{do: "acquire", want: "mint"}, {do: "ambiguous"}, {do: "acquireChosen", want: "chosen"}, {do: "refusedBeforeAdmission"}, {do: "acquire", want: "reuse", sameKey: true, old: true}}},
+		{"nor does the key before a lost chosen one count", []step{{do: "acquire", want: "mint"}, {do: "ambiguous"}, {do: "acquireChosen", want: "chosen"}, {do: "ambiguous"}, {do: "acquire", want: "needsNewKey"}}},
+		{"a clock that was set back does not make a key fresh", []step{{do: "acquire", want: "mint"}, {do: "ambiguous"}, {after: -72 * time.Hour, do: "acquire", want: "needsNewKey"}}},
+		{"a clock that is a little behind does", []step{{do: "acquire", want: "mint"}, {do: "ambiguous"}, {after: -time.Minute, do: "acquire", want: "reuse", sameKey: true}}},
 		{"entries older than the prune age are gone", []step{{do: "acquire", want: "mint"}, {do: "delivered"}, {after: PruneAfter + time.Hour, do: "reopen"}, {do: "acquire", want: "mint"}}},
 	}
 	for _, tc := range cases {
@@ -86,8 +105,13 @@ func TestTransitions(t *testing.T) {
 					key = replaced
 				}
 				switch s.do {
-				case "acquire", "acquireNew":
-					lease, err := j.Acquire(context.Background(), "file1", s.do == "acquireNew")
+				case "acquire", "acquireNew", "acquireChosen", "chooseLast", "chooseOld":
+					acquire := func() (Lease, error) { return j.Acquire(context.Background(), "file1", s.do == "acquireNew") }
+					choose := map[string]string{"acquireChosen": "job-42", "chooseLast": last, "chooseOld": replaced}[s.do]
+					if choose != "" {
+						acquire = func() (Lease, error) { return Lease{Key: choose}, j.Sending(context.Background(), "file1", choose) }
+					}
+					lease, err := acquire()
 					var nk *NeedsNewKeyError
 					got := "mint"
 					switch {
@@ -97,12 +121,14 @@ func TestTransitions(t *testing.T) {
 						t.Fatalf("step %d: %v", i, err)
 					case lease.Reused:
 						got = "reuse"
+					case choose != "":
+						got = "chosen"
 					}
 					if got != s.want {
 						t.Fatalf("step %d: got %s, want %s", i, got, s.want)
 					}
-					if got == "reuse" && s.sameKey && lease.Key != last {
-						t.Fatalf("step %d: reused key %q, want %q", i, lease.Key, last)
+					if got == "reuse" && s.sameKey && lease.Key != key {
+						t.Fatalf("step %d: reused key %q, want %q", i, lease.Key, key)
 					}
 					if got == "mint" && lease.Key == last {
 						t.Fatalf("step %d: minted the previous key again", i)
@@ -130,6 +156,207 @@ func TestTransitions(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The API counts the day of a key from its first send, whatever lps has done since. Without that time a key that
+// newer ones have pushed out of the entry looks unused, and is billed again.
+func TestFirstSentOutlivesTheEntrysKeys(t *testing.T) {
+	for name, more := range map[string]func(j *Journal, second string){
+		"pushed out":              func(*Journal, string) {},
+		"and one more key":        func(j *Journal, _ string) { newKey(t, j, true) },
+		"and a refused key":       func(j *Journal, _ string) { newKey(t, j, false) },
+		"and another chosen key":  func(j *Journal, _ string) { choose(t, j, "job-42", true) },
+		"and the last one chosen": func(j *Journal, second string) { newKey(t, j, false); choose(t, j, second, true) },
+		"and itself refused":      func(j *Journal, _ string) { choose(t, j, "first", false) },
+	} {
+		for _, killed := range []bool{false, true} {
+			j, c, dir := open(t)
+			raw := `{"idempotencyKey":"first","exposedAt":"2026-12-15T10:00:00Z","touchedAt":"2026-12-15T10:00:00Z"}`
+			if killed {
+				raw = strings.Replace(raw, "exposedAt", "pendingAt", 1)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "f.json"), []byte(raw), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			c.now = c.now.Add(time.Hour)
+			newKey(t, j, true)
+			second := newKey(t, j, true)
+			more(j, second)
+			if at := j.FirstSent("f", "first"); !at.Equal(t0) {
+				t.Errorf("%s, killed %v: first sent %v, want %v", name, killed, at, t0)
+			}
+		}
+	}
+	if m := merge(entry{Key: "a", ExposedAt: t0}, entry{Key: "b", ExposedAt: t0, Gone: []goneKey{{Key: "first", ExposedAt: t0}}}); len(m.Gone) != 1 {
+		t.Errorf("the move of the folder lost it: %+v", m)
+	}
+}
+
+// The API refuses a key from elsewhere, and the plain run after it makes a new one. The older keys keep their age.
+func TestFirstSentOutlivesARefusedKeyFromElsewhere(t *testing.T) {
+	j, c, dir := open(t)
+	raw := `{"idempotencyKey":"job-42","touchedAt":"2026-12-15T10:00:00Z","ageUnknown":true,"gone":[{"idempotencyKey":"first","exposedAt":"2026-12-15T10:00:00Z"}]}`
+	if err := os.WriteFile(filepath.Join(dir, "f.json"), []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c.now = c.now.Add(time.Hour)
+	if l, err := j.Acquire(t.Context(), "f", false); err != nil || l.Key == "job-42" {
+		t.Fatalf("%+v %v, want a new key", l, err)
+	}
+	if at := j.FirstSent("f", "first"); !at.Equal(t0) {
+		t.Errorf("first sent %v, want %v", at, t0)
+	}
+}
+
+// A run died while it sent a key that the user chose. What that leaves open is about the key that counted then:
+// a later choice of the same key counts as any other, and a refusal of it settles nothing about the first.
+func TestAKeyThatIsChosenAgainAfterARunDied(t *testing.T) {
+	for _, died := range []bool{false, true} {
+		j, _, _ := open(t)
+		first := newKey(t, j, true)
+		if err := j.Sending(t.Context(), "f", first); err != nil {
+			t.Fatal(err)
+		}
+		if !died {
+			ends(t, j, first, true)
+		}
+		newKey(t, j, true)
+		choose(t, j, first, true)
+		if l, err := j.Acquire(t.Context(), "f", false); err != nil || l.Key != first {
+			t.Errorf("died %v: the next run gets %+v %v, want the key that was chosen last", died, l, err)
+		}
+	}
+	j, _, _ := open(t)
+	lost, err := j.Acquire(t.Context(), "f", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.Outcome("f", lost.Key, true)
+	if err := j.Sending(t.Context(), "f", "job-42"); err != nil { // and the run dies
+		t.Fatal(err)
+	}
+	l, err := j.Acquire(t.Context(), "f", true) // sent while the next one ends
+	if err != nil {
+		t.Fatal(err)
+	}
+	choose(t, j, "job-42", false)
+	ends(t, j, l.Key, false)
+	var nk *NeedsNewKeyError
+	if l, err := j.Acquire(t.Context(), "f", false); !errors.As(err, &nk) || !nk.TwoKeys {
+		t.Errorf("%+v %v, want the question about the two that may be billed", l, err)
+	}
+}
+
+// A key is chosen while a run with --new-key is on its way, and the API then refuses the new key. The choice still
+// came after every older key: its answer makes it the one that counts, and without an answer it is a question.
+func TestAChoiceOutlivesTheKeyThatItWasChosenOver(t *testing.T) {
+	for _, answered := range []bool{true, false} {
+		j, _, _ := open(t)
+		var keys []string
+		for _, more := range []bool{false, true, true} {
+			l, err := j.Acquire(t.Context(), "f", more)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if keys = append(keys, l.Key); len(keys) < 3 {
+				j.Outcome("f", l.Key, true)
+			}
+		}
+		if err := j.Sending(t.Context(), "f", keys[0]); err != nil {
+			t.Fatal(err)
+		}
+		j.Outcome("f", keys[2], false)
+		if answered {
+			j.Outcome("f", keys[0], true)
+		}
+		l, err := j.Acquire(t.Context(), "f", false)
+		var nk *NeedsNewKeyError
+		if asks := errors.As(err, &nk) && nk.TwoKeys; asks == answered || answered && l.Key != keys[0] {
+			t.Errorf("answered %v: %+v %v, and the keys were %v", answered, l, err, keys)
+		}
+	}
+}
+
+// A choice that got its answer leaves no question behind, also when a run had died in it before. Going back to the
+// first key is then a choice as any other.
+func TestAnAnsweredChoiceLeavesNoQuestion(t *testing.T) {
+	for _, died := range []bool{false, true} {
+		j, _, _ := open(t)
+		first, err := j.Acquire(t.Context(), "f", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		j.Outcome("f", first.Key, true)
+		if died {
+			if err := j.Sending(t.Context(), "f", "job-42"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, key := range []string{"job-42", first.Key} {
+			if err := j.Sending(t.Context(), "f", key); err != nil {
+				t.Fatal(err)
+			}
+			j.Outcome("f", key, true)
+		}
+		if l, err := j.Acquire(t.Context(), "f", false); err != nil || l.Key != first.Key {
+			t.Errorf("died %v: %+v %v, want the key that was chosen last", died, l, err)
+		}
+	}
+}
+
+// The key that it was chosen over is refused while it is sent, so it is alone in the entry when its answer comes.
+func TestFirstSentOutlivesAChoiceThatIsAlone(t *testing.T) {
+	j, _, dir := open(t)
+	raw := `{"idempotencyKey":"job-42","pendingAt":"2026-12-15T10:00:00Z","touchedAt":"2026-12-15T10:00:00Z","chosenOver":"refused","gone":[{"idempotencyKey":"first","exposedAt":"2026-12-15T10:00:00Z"}]}`
+	if err := os.WriteFile(filepath.Join(dir, "f.json"), []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	j.Outcome("f", "job-42", true)
+	if at := j.FirstSent("f", "first"); !at.Equal(t0) {
+		t.Errorf("first sent %v, want %v", at, t0)
+	}
+}
+
+func newKey(t *testing.T, j *Journal, admitted bool) string {
+	t.Helper()
+	l, err := j.Acquire(t.Context(), "f", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ends(t, j, l.Key, admitted)
+	return l.Key
+}
+
+func choose(t *testing.T, j *Journal, key string, admitted bool) {
+	t.Helper()
+	if err := j.Sending(t.Context(), "f", key); err != nil {
+		t.Fatal(err)
+	}
+	ends(t, j, key, admitted)
+}
+
+func ends(t *testing.T, j *Journal, key string, admitted bool) {
+	t.Helper()
+	end := func() error { return j.Outcome("f", key, false) }
+	if admitted {
+		end = func() error { return j.Delivered("f", key, "/out.jpg", false) }
+	}
+	if err := end(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The user answered for the older keys with --new-key. A refused send of one of them asks nothing new.
+func TestARefusedDroppedKeyIsNoQuestion(t *testing.T) {
+	j, _, _ := open(t)
+	first := newKey(t, j, true)
+	newKey(t, j, true)
+	l, _ := j.Acquire(t.Context(), "f", true)
+	j.Outcome("f", l.Key, true)
+	choose(t, j, first, false)
+	if again, err := j.Acquire(t.Context(), "f", false); err != nil || again.Key != l.Key {
+		t.Errorf("%v, %v, want the last key %s", again.Key, err, l.Key)
 	}
 }
 

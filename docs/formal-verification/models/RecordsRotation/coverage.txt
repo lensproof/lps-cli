@@ -5,4 +5,4 @@ internal/cli/rotate.go
 internal/journal/copies.go
 internal/records/rotate.go
 internal/records/store.go
-sha256:f614648ba93985612d12e2447d460e00920b01d4d0dc06fe17111ecf1bd9299c
+sha256:9a9da51a935977c9a5c63f54f3f3fa31d29fefd55d93c595074ce020a0cde50c

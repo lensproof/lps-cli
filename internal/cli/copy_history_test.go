@@ -197,8 +197,8 @@ func TestCopyNewCopyRefusedBeforeAdmissionKeepsTheFlag(t *testing.T) {
 	h := newCopyHarness(t, append(sameKeyReplies(t, key, 1), busy)...)
 	h.expect(exitOK, "", h.photo, "--for", label)
 	h.expect(exitTryLater, "server_busy", h.photo, "--for", label, "--new-copy")
-	if strings.Contains(h.stdout.String(), "without --new-copy") {
-		t.Fatal("without the flag nothing would be sent:", h.stdout.String())
+	if _, hint := failureOf(h.json()); !strings.Contains(hint, "This run billed nothing. Run the same command again") {
+		t.Fatal("without the flag nothing would be sent, and with it there is no key to replay:", hint)
 	}
 }
 

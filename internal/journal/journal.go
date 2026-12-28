@@ -84,6 +84,10 @@ type NeedsNewKeyError struct {
 	// one of them was delivered, the error is about that key: Delivered is set, and TwoKeys is not.
 	TwoKeys bool
 	Fresh   []string
+	// Ahead says that FirstSentAt lies ahead, so the clock was set back since.
+	Ahead bool
+	// AgeUnknown says that the user chose Key, so it can have been sent elsewhere before FirstSentAt.
+	AgeUnknown bool
 	// OtherKeyID is the records key of the other entry, when that one does not open and so may be for
 	// another copy.
 	OtherKeyID string
@@ -107,6 +111,10 @@ func (e *NeedsNewKeyError) Error() string {
 		return "this file was signed by a starter workspace, which bills every request"
 	case e.Delivered:
 		return "this file's signature was delivered and its key's free replay window has passed"
+	case e.AgeUnknown:
+		return "it was sent with a key that you gave, and lps cannot tell when that key was first used"
+	case e.Ahead:
+		return "by this computer's clock, the time when this file's key was sent is still to come, so lps cannot tell how old the key is"
 	default:
 		return "this file's key was sent more than a day ago and the API may treat it as new"
 	}
@@ -131,13 +139,29 @@ type entry struct {
 	CopyID    string    `json:"copyId,omitempty"` // of the copy that was delivered
 	TouchedAt time.Time `json:"touchedAt"`
 	// Others are sent entries with other keys that gave way to this one, the one that counts first.
-	// --new-copy keeps only those that Found.kept names.
+	// A key that the user asked for keeps only those that entry.kept names.
 	// They have no Copy, which is the same as here.
 	Others []entry `json:"others,omitempty"`
 	// Beside are the keys of the other sends of the same photo that were there when this key was
 	// first sent. lps saw them, and asked about each one that it could not tell from this copy,
 	// unless a record is kept of it, which says who it is for.
 	Beside []string `json:"beside,omitempty"`
+	// ChosenOver is set while a send of a key that the user chose has no outcome yet. It is the key that
+	// counted until then, and still does when the API refuses the send. entry.counts takes it away.
+	ChosenOver string `json:"chosenOver,omitempty"`
+	// Unanswered are the keys that it was chosen over by runs that died in such a send. A refusal of a later
+	// send does not settle those.
+	Unanswered []string `json:"unanswered,omitempty"`
+	// AgeUnknown marks a key that the user chose and lps had not seen. It can have been sent elsewhere before.
+	AgeUnknown bool `json:"ageUnknown,omitempty"`
+	// Gone are the sent keys that this entry no longer holds. The API still counts their age.
+	Gone []goneKey `json:"gone,omitempty"`
+}
+
+type goneKey struct {
+	Key        string    `json:"idempotencyKey"`
+	ExposedAt  time.Time `json:"exposedAt"`
+	AgeUnknown bool      `json:"ageUnknown,omitempty"`
 }
 
 // settle folds a send with no recorded outcome into ExposedAt.
@@ -236,18 +260,95 @@ func (j *Journal) prune() {
 }
 
 // Acquire returns the key to send for id and records the send as pending. newKey replaces any
-// entry with a freshly minted key. Without the lock it gives no key, and when ctx has ended it
-// records nothing, since the send would not happen.
-func (j *Journal) Acquire(ctx context.Context, id string, newKey bool) (Lease, error) {
+// entry with a freshly minted key, and keeps the sends that still count: when the API refuses the new
+// key, the last of them is what a rerun is about. Without the lock it gives no key, and when ctx has
+// ended it records nothing, since the send would not happen.
+func (j *Journal) Acquire(ctx context.Context, id string, newKey bool) (lease Lease, err error) {
+	err = j.locked(ctx, id, func(path string) error {
+		mark := func(*entry) {}
+		if old, err := read(path); newKey && err == nil {
+			mark = func(e *entry) { e.takesOver(old) }
+		}
+		lease, err = j.acquire(id, newKey, mark)
+		return err
+	})
+	return lease, err
+}
+
+// FirstSent is when key was first sent for id, as far as lps knows, and zero when it does not.
+func (j *Journal) FirstSent(id, key string) time.Time {
+	if path, err := j.path(id); err == nil {
+		e, _ := read(path)
+		for _, o := range e.all() {
+			if o.settle(); o.Key == key {
+				return o.ExposedAt
+			}
+		}
+		for _, o := range e.Gone {
+			if o.Key == key {
+				return o.ExposedAt
+			}
+		}
+	}
+	return time.Time{}
+}
+
+// Sending records a send of a key that the user chose. Until its outcome is known, the entry's key still counts,
+// and what is known of the chosen key's sends stays.
+func (j *Journal) Sending(ctx context.Context, id, key string) error {
+	return j.locked(ctx, id, func(path string) error {
+		old, err := read(path)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		now := j.now().UTC()
+		list := old.all()
+		i := slices.IndexFunc(list, func(o entry) bool { return o.Key == key })
+		if i < 0 {
+			e := entry{Key: key, AgeUnknown: true}
+			if g := slices.IndexFunc(old.Gone, func(o goneKey) bool { return o.Key == key }); g >= 0 {
+				e = entry{Key: key, ExposedAt: old.Gone[g].ExposedAt, AgeUnknown: old.Gone[g].AgeUnknown}
+				old.Gone = slices.Delete(old.Gone, g, g+1)
+			}
+			if i = len(list); !old.sent() {
+				list, i = nil, 0
+			}
+			list = append(list, e)
+		}
+		list[i].settle()
+		list[i].PendingAt, list[i].TouchedAt, list[0].TouchedAt = now, now, now
+		if over := list[i].ChosenOver; over != "" && !slices.Contains(list[i].Unanswered, over) {
+			list[i].Unanswered = append(list[i].Unanswered, over)
+		}
+		if list[i].ChosenOver = ""; i > 0 {
+			list[i].ChosenOver = list[0].Key
+		}
+		return write(path, old.holding(list), true)
+	})
+}
+
+// locked runs do on id's entry under the lock, unless ctx has ended by then.
+func (j *Journal) locked(ctx context.Context, id string, do func(path string) error) error {
 	unlock, err := j.lockSoon(ctx)
 	if err != nil {
-		return Lease{}, fmt.Errorf("could not lock the journal: %w", err)
+		return fmt.Errorf("could not lock the journal: %w", err)
 	}
 	defer unlock()
 	if err := ctx.Err(); err != nil {
-		return Lease{}, err
+		return err
 	}
-	return j.acquire(id, newKey, func(*entry) {})
+	path, err := j.path(id)
+	if err != nil {
+		return err
+	}
+	return do(path)
+}
+
+// Reusable says whether a key that was first sent at is still sent again at now. A send that lies ahead means
+// that the clock was set back since, so nobody knows how old it is.
+func Reusable(at, now time.Time) bool {
+	age := now.Sub(at)
+	return age < ReuseWindow && age > ReuseWindow-TTL
 }
 
 func (j *Journal) acquire(id string, newKey bool, mark func(*entry)) (Lease, error) {
@@ -278,8 +379,15 @@ func (j *Journal) acquire(id string, newKey bool, mark func(*entry)) (Lease, err
 	if e.maybeSent() && slices.ContainsFunc(e.Others, func(o entry) bool { _, ask := e.unasked(o, true); return ask }) {
 		return Lease{}, j.twoKeys(e)
 	}
-	if !e.ExposedAt.IsZero() && now.Sub(e.ExposedAt) >= ReuseWindow {
-		return Lease{}, &NeedsNewKeyError{Key: e.Key, Delivered: !e.DeliveredAt.IsZero(), Output: e.Output, FirstSentAt: e.ExposedAt}
+	if e.AgeUnknown && !e.sent() { // the API refused it, so it is not this file's key
+		return j.mint(id, path, now, true, func(n *entry) { mark(n); n.Gone = e.Gone })
+	}
+	if !e.ExposedAt.IsZero() && (e.AgeUnknown || !Reusable(e.ExposedAt, now)) {
+		nk := j.twoKeys(e)
+		if nk.Delivered || slices.ContainsFunc(nk.Fresh, func(key string) bool { return key != e.Key }) {
+			return Lease{}, nk // there is a file, or another key that can still be free
+		}
+		return Lease{}, &NeedsNewKeyError{Key: e.Key, FirstSentAt: e.ExposedAt, Ahead: e.ExposedAt.After(now), AgeUnknown: e.AgeUnknown}
 	}
 	e.PendingAt, e.TouchedAt = now, now
 	mark(&e)
@@ -297,7 +405,7 @@ func (j *Journal) twoKeys(e entry) *NeedsNewKeyError {
 		if !o.DeliveredAt.IsZero() {
 			nk = &NeedsNewKeyError{Key: o.Key, Delivered: true, Output: o.Output, FirstSentAt: o.ExposedAt}
 		}
-		if o.settle(); !o.Starter && j.now().Sub(o.ExposedAt) < ReuseWindow {
+		if o.settle(); !o.Starter && Reusable(o.ExposedAt, j.now()) {
 			nk.Fresh = append(nk.Fresh, o.Key)
 		}
 		if nk.Delivered {
@@ -431,7 +539,8 @@ func (j *Journal) lockSoon(ctx context.Context) (unlock func(), err error) {
 }
 
 // update applies change to id's entry under the lock, while the entry or one of its Others still
-// holds key. When a refusal leaves the entry with no send, the first of the Others takes its place.
+// holds key. A key that the user chose takes its place in the entry here. When a refusal leaves the
+// entry with no send, the first of the Others takes its place.
 // --new-key and --new-copy in another run replace the entry, and what happened to the old key says
 // nothing about the new one. When the lock is not free in time, keep says to write the change all
 // the same, so that the end of a send is not lost. That is for a change that says the key may have
@@ -457,13 +566,29 @@ func (j *Journal) update(id, key string, keep bool, change func(*entry)) error {
 	} else if e.Key != key {
 		return nil
 	}
+	chosen := at.ChosenOver != ""
 	change(at)
 	at.TouchedAt = j.now().UTC()
+	switch {
+	case chosen && keep:
+		e = e.counts(key)
+	case chosen:
+		e.TouchedAt, at.ChosenOver = at.TouchedAt, "" // a refused send makes no key the newer one
+	}
 	e.Others = slices.DeleteFunc(e.Others, func(o entry) bool { return !o.sent() })
 	if !e.sent() && len(e.Others) > 0 {
-		next := e.Others[0]
-		next.Copy, next.KeyID, next.Others = e.Copy, e.KeyID, e.Others[1:]
+		next, refused := e.Others[0], e.Key
+		next.Copy, next.KeyID, next.Others, next.Gone = e.Copy, e.KeyID, e.Others[1:], e.Gone
 		e = next
+		for i := range e.Others { // what was chosen over the refused key was chosen over this older one too
+			o := &e.Others[i]
+			if o.ChosenOver == refused {
+				o.ChosenOver = e.Key
+			}
+			if n := slices.Index(o.Unanswered, refused); n >= 0 {
+				o.Unanswered[n] = e.Key
+			}
+		}
 	}
 	return write(path, e, true)
 }

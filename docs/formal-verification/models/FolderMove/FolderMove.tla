@@ -98,7 +98,8 @@ Is(e) == e.key # 0
 Sent(e) == Is(e) /\ ~e.bad /\ (e.exp # Never \/ e.pend # Never)
 Settled(e) == [e EXCEPT !.exp = IF e.pend # Never /\ (e.exp = Never \/ e.pend < e.exp) THEN e.pend ELSE e.exp,
                         !.pend = Never]
-\* With --new-key the user gives up every key made before. A refusal can then leave no key that was billed.
+\* With --new-key the user gives up every key made before. The code still keeps the send that the new key replaces, for the
+\* case that the API refuses the new one. SigningKey and TwoEntries have that.
 Wanted(k) == srv[k].n > 0 /\ k > givenUp
 Aged(t) == t # Never /\ now - t >= 1
 \* entry.before
