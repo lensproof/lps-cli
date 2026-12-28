@@ -10,6 +10,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -135,6 +137,92 @@ func TestCopyAsksWhenTwoOfItsKeysMayBeBilled(t *testing.T) {
 		t.Errorf("%q %q, %d photos sent", message, hint, len(h.photosSent()))
 	}
 	h.expect(exitOK, "", h.photo, "--for", label, "--new-copy")
+}
+
+// lps could read that the first copy is not for Sam, so it knows both, and the first one stays free.
+func TestACopyForAnotherPersonDoesNotHoldUpALostUnsealedOne(t *testing.T) {
+	h := newCopyHarness(t)
+	h.copies(reply{body: signedJPEG}, reply{body: signedJPEG}, copyReply(t, copyTrace(photoKey()), nil, signedJPEG))
+	h.expect(exitTryLater, "unexpected_response", h.photo, "--for", label, "--plain-record")
+	h.expect(exitTryLater, "unexpected_response", h.photo, "--for", "Sam")
+	h.expect(exitOK, "", h.photo, "--for", label, "--plain-record")
+	if sent := h.photosSent(); len(sent) != 3 || sent[0] != sent[2] {
+		t.Errorf("sent %v, want the first key again", sent)
+	}
+}
+
+// An earlier lps and this one can make one copy in two ways, which gives two entries. Nobody was asked
+// then, so the next run asks, and does not send the user round between the two commands.
+func TestCopyAsksWhenTwoVersionsMadeItInTwoWays(t *testing.T) {
+	for _, what := range []string{"with and without --photo-key-from", "with two records keys"} {
+		t.Run(what, func(t *testing.T) {
+			key := photoKey()
+			lost := reply{body: signedJPEG}
+			h := newCopyHarness(t)
+			h.copies(append([]reply{lost, lost, lost}, sameKeyReplies(t, key, 2)...)...)
+			was, state := h.oldAndNewState()
+			older := []string{h.photo, "--for", label}
+			newer := append(slices.Clone(older), "--photo-key-from", h.recordOf(key))
+			if what == "with two records keys" {
+				newer = append(slices.Clone(older), "--key-file", h.keyFile())
+			}
+			h.vars["LPS_STATE_DIR"] = was
+			h.expect(exitTryLater, "unexpected_response", older...)
+			h.vars["LPS_STATE_DIR"] = state
+			h.expect(exitTryLater, "unexpected_response", newer...)
+			delete(h.vars, "LPS_STATE_DIR")
+
+			for _, args := range [][]string{newer, older} {
+				m := h.expect(exitNeedsNewKey, "needs_new_key", args...)
+				message, hint := failureOf(m)
+				if !strings.Contains(message, "which of them was billed") || !strings.Contains(message, "Nothing was sent") || !strings.Contains(hint, "--new-copy. That is billed") || strings.Contains(hint, "same command") || strings.Contains(hint, "that records key") {
+					t.Errorf("%q %q", message, hint)
+				}
+				if id, _ := m["recordsKeyId"].(string); (id != "") != (what == "with two records keys") || !strings.Contains(message, id) {
+					t.Errorf("recordsKeyId %q, message %q", id, message)
+				}
+			}
+			if n := len(h.photosSent()); n != 2 {
+				t.Fatalf("%d copies were sent, want only the two from before", n)
+			}
+			// The answer to --new-copy is lost too. The user was asked, so its rerun is free and not asked about.
+			h.expect(exitTryLater, "unexpected_response", append(slices.Clone(newer), "--new-copy")...)
+			h.expect(exitOK, "", newer...)
+			if sent := h.photosSent(); len(sent) != 4 || sent[2] != sent[3] {
+				t.Errorf("sent %v, want the last key twice", sent)
+			}
+		})
+	}
+}
+
+// The record of a copy is kept before its photo is written. When that fails, the record says that there
+// is a copy, and the question must not tell anyone to use a file that is not there.
+func TestTheQuestionDoesNotNameACopyThatWasNotWritten(t *testing.T) {
+	h := newCopyHarness(t)
+	h.copies(reply{body: signedJPEG}, copyReply(t, copyTrace(photoKey()), nil, signedJPEG))
+	was, state := h.oldAndNewState()
+	h.vars["LPS_STATE_DIR"] = was
+	h.expect(exitTryLater, "unexpected_response", h.photo, "--for", label, "--key-file", h.keyFile())
+	h.vars["LPS_STATE_DIR"] = state
+	out := filepath.Join(h.dir, "c.jpg")
+	h.api.before = func() { os.WriteFile(out, []byte("mine"), 0o644) }
+	h.expect(exitInternal, "output_write_failed", h.photo, "--for", label, "-o", out)
+	delete(h.vars, "LPS_STATE_DIR")
+	h.expect(exitNeedsNewKey, "needs_new_key", h.photo, "--for", label, "-o", filepath.Join(h.dir, "d.jpg"))
+	if n := len(h.photosSent()); n != 2 {
+		t.Errorf("%d copies were sent, want only the two from before", n)
+	}
+}
+
+// oldAndNewState gives h a home folder, and names the state folders there of an lps before v0.7.0 and
+// of this one.
+func (h *copyHarness) oldAndNewState() (was, state string) {
+	home := h.t.TempDir()
+	h.vars["HOME"] = home
+	if runtime.GOOS == "darwin" {
+		return filepath.Join(home, "Library", "Caches", "lens-proof-sign", "idempotency"), filepath.Join(home, "Library", "Application Support", "lps", "state")
+	}
+	return filepath.Join(home, ".cache", "lens-proof-sign", "idempotency"), filepath.Join(home, ".local", "state", "lps")
 }
 
 // With another records key, lps cannot tell who an entry is for. It must not guess.

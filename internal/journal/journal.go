@@ -84,10 +84,15 @@ type NeedsNewKeyError struct {
 	// one of them was delivered, the error is about that key: Delivered is set, and TwoKeys is not.
 	TwoKeys bool
 	Fresh   []string
+	// OtherKeyID is the records key of the other entry, when that one does not open and so may be for
+	// another copy.
+	OtherKeyID string
 }
 
 func (e *NeedsNewKeyError) Error() string {
 	switch {
+	case e.OtherKeyID != "":
+		return "it was sent before, and so was a copy of this photo made with another records key, key id " + e.OtherKeyID + ". That one may be the same copy, and lps cannot tell which of them was billed"
 	case e.File != "":
 		return "an entry for a copy of this photo is damaged, so lps cannot tell whether it is this copy: " + e.File
 	case e.Corrupt:
@@ -128,6 +133,10 @@ type entry struct {
 	// Others are sent entries with other keys that gave way to this one, the one that counts first.
 	// They have no Copy, which is the same as here.
 	Others []entry `json:"others,omitempty"`
+	// Beside are the keys of the other sent entries of the same photo that were there when this key was
+	// first sent. lps saw them, and asked about each one that it could not tell from this copy,
+	// unless a record is kept of it, which says who it is for.
+	Beside []string `json:"beside,omitempty"`
 }
 
 // settle folds a send with no recorded outcome into ExposedAt.
@@ -265,7 +274,7 @@ func (j *Journal) acquire(id string, newKey bool, mark func(*entry)) (Lease, err
 	if e.Starter && !e.ExposedAt.IsZero() {
 		return Lease{}, &NeedsNewKeyError{Key: e.Key, Delivered: !e.DeliveredAt.IsZero(), Starter: true, Output: e.Output, FirstSentAt: e.ExposedAt}
 	}
-	if e.maybeSent() && len(e.Others) > 0 {
+	if e.maybeSent() && slices.ContainsFunc(e.Others, func(o entry) bool { _, ask := e.unasked(o, true); return ask }) {
 		return Lease{}, j.twoKeys(e)
 	}
 	if !e.ExposedAt.IsZero() && now.Sub(e.ExposedAt) >= ReuseWindow {

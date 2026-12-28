@@ -172,8 +172,9 @@ func runCopy(ctx context.Context, c *cmd, args []string) (map[string]any, *failu
 	if key != nil {
 		which.Key = key
 	}
-	id, unlockCopies, err := j.FindCopy(ctx, which, func(copyID string) bool { return isLabelled(store, ref.all, copyID) }, cf.newCopy)
+	found, unlockCopies, err := j.FindCopy(ctx, which, func(copyID string) bool { return isLabelled(store, ref.all, copyID) }, cf.newCopy)
 	defer unlockCopies()
+	id := found.ID
 	if !cf.newCopy && !j.MaybeSent(id) {
 		if f := hasLabel(store, key, ref.all, cf.label); f != nil {
 			return nil, f
@@ -182,14 +183,14 @@ func runCopy(ctx context.Context, c *cmd, args []string) (map[string]any, *failu
 	var lease journal.Lease
 	keyTaken := c.env.Now()
 	if err == nil {
-		lease, err = j.AcquireCopy(id, which, cf.newCopy)
+		lease, err = j.AcquireCopy(found, which, cf.newCopy)
 	}
 	unlockCopies()
 	var nk *journal.NeedsNewKeyError
 	switch {
 	case errors.As(err, &nk):
-		if nk.KeyID != "" {
-			c.extra["recordsKeyId"] = nk.KeyID
+		if other := cmp.Or(nk.KeyID, nk.OtherKeyID); other != "" {
+			c.extra["recordsKeyId"] = other
 		}
 		return nil, copyNeedsNew(nk)
 	case err != nil && ctx.Err() != nil:

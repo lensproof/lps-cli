@@ -34,13 +34,13 @@ func (c Copy) with(key RecordsKey) Copy {
 
 // acquireCopy does what lps copy does. recorded is whether the records folder has copy c1, labelled.
 func acquireCopy(j *Journal, c Copy, recorded, newCopy bool) (string, Lease, error) {
-	id, unlock, err := j.FindCopy(context.Background(), c, func(copyID string) bool { return recorded && copyID == "c1" }, newCopy)
+	found, unlock, err := j.FindCopy(context.Background(), c, func(copyID string) bool { return recorded && copyID == "c1" }, newCopy)
 	defer unlock()
 	if err != nil {
 		return "", Lease{}, err
 	}
-	lease, err := j.AcquireCopy(id, c, newCopy)
-	return id, lease, err
+	lease, err := j.AcquireCopy(found, c, newCopy)
+	return found.ID, lease, err
 }
 
 func TestConcurrentCopiesShareOneKey(t *testing.T) {
@@ -233,7 +233,7 @@ func TestWhichOfTwoEntriesCounts(t *testing.T) {
 		for _, names := range [][2]string{{"photo-aaa", "photo-zzz"}, {"photo-zzz", "photo-aaa"}} {
 			j, clock, dir := open(t)
 			for i, end := range []func(j *Journal, id, key string) error{c.first, c.second} {
-				lease, err := j.AcquireCopy(names[i], dana, false)
+				lease, err := j.AcquireCopy(Found{ID: names[i]}, dana, false)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -246,10 +246,10 @@ func TestWhichOfTwoEntriesCounts(t *testing.T) {
 			if c.want == "second" {
 				want = names[1]
 			}
-			id, unlock, err := j.FindCopy(context.Background(), dana, nil, false)
+			found, unlock, err := j.FindCopy(context.Background(), dana, nil, false)
 			unlock()
-			if err != nil || id != want {
-				t.Errorf("%s, %v: took %q, %v", what, names, id, err)
+			if err != nil || found.ID != want {
+				t.Errorf("%s, %v: took %q, %v", what, names, found.ID, err)
 			}
 			if left, _ := filepath.Glob(filepath.Join(dir, "*.json")); len(left) != 1 {
 				t.Errorf("%s, %v: entries %v", what, names, left)

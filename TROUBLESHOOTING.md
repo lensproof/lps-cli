@@ -121,14 +121,26 @@ cannot tell which of them was billed. This happens when an lps before v0.7.0 and
 same file at the same time. Nothing is sent. `lps usage` shows how much was billed, but not for which
 key. For `lps sign`, the hint names the keys that can still be free. `--idempotency-key` with a key
 that was billed is a free replay for an approved organization, and with a key that was not billed it
-is a new, billed signature. A copy can only be made again with `--new-copy`, which is billed. Update every lps on the computer, so that this does not come back.
+is a new, billed signature. A copy can only be made again with `--new-copy`, which is billed. Update
+every lps on the computer, so that this does not come back.
+
+`lps copy` asks the same when the two made one copy in two ways: with and without `--photo-key-from`,
+or with two records keys. `recordsKeyId` is then the records key of the other copy, and lps cannot tell
+whether it is the same one. Running the command with that key does not send anything either. When lps
+knows that the other copy is the same one and was made, it says `copy_exists` and where the file is.
+
+When the answer to `--new-copy` is lost, run the command again without `--new-copy`. It sends the same
+key and does not ask about the same entries again. But when you have made the copy once more since, with
+or without `--photo-key-from`, it says `copy_exists` and names that copy or its file. An entry that lps
+v0.7.2 or earlier wrote can ask once more.
 
 `lps copy` also says `needs_new_key` when it finds an entry for a copy of the same photo and cannot
 tell who that copy was for, or when the copy may have been billed already. Nothing is sent.
 
-- The entry was made with another records key. The message and `recordsKeyId` give the key id. Run the
-  command with that key, and without `--plain-record`. If `lps records rotate` replaced that key, run
-  the same rotate again first, with the same `LPS_STATE_DIR`. It moves the entry to the new key.
+- This copy was not sent yet, and the entry was made with another records key. The message and
+  `recordsKeyId` give the key id. Run the command with that key, and without `--plain-record`. If
+  `lps records rotate` replaced that key, run the same rotate again first, with the same
+  `LPS_STATE_DIR`. It moves the entry to the new key.
 - Or the same command ran before without `--photo-key-from`, or with another one, and its copy was
   lost. Within a day, run it as it was run then, which sends the same `Idempotency-Key`.
 - Or the entry's file is damaged. The message names the file. Every new copy of that photo asks until

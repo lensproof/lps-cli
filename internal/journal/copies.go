@@ -63,6 +63,25 @@ func (c Copy) read(e entry) (open, bare string, known bool) {
 
 func (e entry) sent() bool { return e.maybeSent() || !e.DeliveredAt.IsZero() }
 
+// unasked gives a send in other that nobody was asked about, when e may be sent again beside it. When
+// the key of one is Beside the other, lps saw both, and asked if it had to. But when other is the same
+// copy, and was made after e was given up, it is the one to use. A send that made this same copy comes
+// before the others.
+func (e entry) unasked(other entry, same bool) (found entry, ask bool) {
+	for _, o := range append([]entry{other}, other.Others...) {
+		if slices.Contains(e.Beside, o.Key) {
+			continue
+		}
+		if same && !o.DeliveredAt.IsZero() {
+			return o, true
+		}
+		if !ask && !slices.Contains(o.Beside, e.Key) {
+			found, ask = o, true
+		}
+	}
+	return found, ask
+}
+
 // before says which of two entries for one copy counts. One that was never billed gives way to one
 // that was sent. Of two that were sent the newer one is what was asked for last, with --new-copy.
 func (e entry) before(other entry) bool {
@@ -156,7 +175,14 @@ func (j *Journal) lockCopies(ctx context.Context) (unlock func(), err error) {
 	}
 }
 
-// FindCopy gives the ID of c's entry, or a new one when it has none. It holds the journal's lock
+// Found is where the entry of a copy is, or will be, and the keys of the other sent entries of its
+// photo.
+type Found struct {
+	ID     string
+	beside []string
+}
+
+// FindCopy finds c's entry, or gives a new ID when it has none. It holds the journal's lock
 // until the returned unlock is called, which is after AcquireCopy, so that two runs for one copy
 // share a key. unlock is never nil.
 //
@@ -165,18 +191,26 @@ func (j *Journal) lockCopies(ctx context.Context) (unlock func(), err error) {
 // does not say that a record of that copy is kept, which says who the copy was for. An entry of the
 // same copy with another photo key given, or with none, is refused when it was sent: it is another
 // copy to the API, and the same one to whoever asks for it.
-func (j *Journal) FindCopy(ctx context.Context, c Copy, recorded func(copyID string) bool, newCopy bool) (id string, unlock func(), err error) {
+//
+// When c's own entry may be billed, or may never have arrived, it is refused beside such an entry that
+// nobody was asked about.
+func (j *Journal) FindCopy(ctx context.Context, c Copy, recorded func(copyID string) bool, newCopy bool) (found Found, unlock func(), err error) {
 	unlock, err = j.lockCopies(ctx)
 	if err != nil {
-		return "", func() {}, err
+		return found, func() {}, err
 	}
 	files, err := os.ReadDir(j.dir)
 	if err != nil {
-		return "", unlock, err
+		return found, unlock, err
 	}
 	var best entry
 	var mine []string // the IDs of c's entries, the one that counts first
 	var unclear *NeedsNewKeyError
+	type neighbor struct {
+		entry
+		same bool // the same copy for sure, and not only maybe
+	}
+	var beside []neighbor // the sent entries that may be for c
 	plain := cmp.Or(c.Bare, c.Open)
 	for _, f := range files {
 		name, isEntry := strings.CutSuffix(f.Name(), ".json")
@@ -193,22 +227,31 @@ func (j *Journal) FindCopy(ctx context.Context, c Copy, recorded func(copyID str
 			open, bare, known = name, "", true
 		}
 		yes := known && open == c.Open
+		same := known && !yes && cmp.Or(bare, open) == plain
+		if err == nil && e.sent() && !yes {
+			for _, o := range append([]entry{e}, e.Others...) {
+				found.beside = append(found.beside, o.Key)
+			}
+			if same || !known {
+				beside = append(beside, neighbor{e, same})
+			}
+		}
 		switch {
 		case errors.Is(err, errCorrupt) && name == c.Open && newCopy:
 			if err := os.Remove(path); err != nil {
-				return "", unlock, err
+				return found, unlock, err
 			}
 		case errors.Is(err, errCorrupt):
 			unclear = &NeedsNewKeyError{Corrupt: true, File: path}
 		case err != nil:
-			return "", unlock, err
+			return found, unlock, err
 		case yes && len(mine) == 0:
 			best, mine = e, []string{name}
 		case yes && e.before(best):
 			best, mine = merge(e, best), slices.Insert(mine, 0, name)
 		case yes:
 			best, mine = merge(best, e), append(mine, name)
-		case known && cmp.Or(bare, open) == plain && e.sent():
+		case same && e.sent():
 			e.settle()
 			unclear = &NeedsNewKeyError{Key: e.Key, OtherPhotoKey: true, Given: bare != "", Reusable: j.now().Sub(e.ExposedAt) < ReuseWindow, Delivered: !e.DeliveredAt.IsZero(), Output: e.Output, FirstSentAt: e.ExposedAt}
 		case !known && c.Key != nil && e.KeyID == c.Key.ID():
@@ -218,35 +261,70 @@ func (j *Journal) FindCopy(ctx context.Context, c Copy, recorded func(copyID str
 		}
 	}
 	if unclear != nil && !newCopy && !best.sent() {
-		return "", unlock, unclear
+		return found, unlock, unclear
 	}
-	id = c.Photo + "-" + NewKey()
+	made := slices.ContainsFunc(best.Others, func(o entry) bool {
+		o, ask := best.unasked(o, true)
+		return ask && !o.DeliveredAt.IsZero()
+	})
+	if best.maybeSent() && !newCopy && !made { // acquire says where a copy in Others is
+		var question *NeedsNewKeyError
+		for _, n := range beside {
+			o, ask := best.unasked(n.entry, n.same)
+			if !ask {
+				continue
+			}
+			found.ID = mine[0]
+			if n.same && !o.DeliveredAt.IsZero() {
+				return found, unlock, &NeedsNewKeyError{Key: o.Key, Delivered: true, Output: o.Output, FirstSentAt: o.ExposedAt}
+			}
+			if question != nil {
+				continue
+			}
+			best.settle()
+			question = &NeedsNewKeyError{Key: best.Key, TwoKeys: true, FirstSentAt: best.ExposedAt}
+			if !n.same && (c.Key == nil || n.KeyID != c.Key.ID()) {
+				question.OtherKeyID = n.KeyID
+			}
+		}
+		if question != nil {
+			return found, unlock, question
+		}
+	}
+	id := c.Photo + "-" + NewKey()
 	if len(mine) > 0 && mine[0] != c.Open {
 		id, mine = mine[0], mine[1:]
 		if len(mine) > 0 {
 			c.mark(&best)
 			if err := write(filepath.Join(j.dir, id+".json"), best, true); err != nil {
-				return "", unlock, err
+				return found, unlock, err
 			}
 		}
 	} else if len(mine) > 0 {
 		c.mark(&best)
 		if err := write(filepath.Join(j.dir, id+".json"), best, false); err != nil {
-			return "", unlock, err
+			return found, unlock, err
 		}
 	}
 	for _, name := range mine {
 		if err := os.Remove(filepath.Join(j.dir, name+".json")); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return "", unlock, err
+			return found, unlock, err
 		}
 	}
-	return id, unlock, nil
+	found.ID = id
+	return found, unlock, nil
 }
 
-// AcquireCopy is Acquire for an ID that FindCopy gave. It takes no lock, as its caller still holds
-// the one from FindCopy.
-func (j *Journal) AcquireCopy(id string, c Copy, newKey bool) (Lease, error) {
-	return j.acquire(id, newKey, c.mark)
+// AcquireCopy is Acquire for what FindCopy found. It takes no lock, as its caller still holds the one
+// from FindCopy.
+func (j *Journal) AcquireCopy(found Found, c Copy, newKey bool) (Lease, error) {
+	return j.acquire(found.ID, newKey, func(e *entry) {
+		c.mark(e)
+		if !e.ExposedAt.IsZero() {
+			return // an entry that was beside this one can be one of its Others by now
+		}
+		e.Beside = found.beside // no send of this key counts yet, so FindCopy has asked about these
+	})
 }
 
 // Reseal seals the entries of copies that were sealed to from to another key, and says how many.

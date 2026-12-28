@@ -158,9 +158,9 @@ A pass holds for the modeled steps and bounds. It does not replace the Go tests.
 - When the answer came and the file could not be written, the entry says only "may be billed". With two keys, lps then
   asks, although a replay of the newest one is free.
 - An old `lps copy` without `--photo-key-from` and this one with it, or the other way round, have two entries for one copy.
-  So do an old and a new one with two different records keys.
-  `FindCopy` does not merge them. When this lps's send never arrived, the next run sends its key without a question, also when
-  the other copy was billed. It keeps to that key because it is the free replay after a lost `--new-copy`.
+  So do an old and a new one with two different records keys. `FindCopy` does not merge them, and the model has one entry.
+  Each entry lists in `Beside` the other sent keys of the photo that lps saw when it first sent its own. `FindCopy` asks when
+  neither entry lists the other, and `acquire` does not ask about a listed key in `Others` (`unasked`). Tests are in `internal/journal/beside_test.go`.
 - When the newest key was delivered, lps sends it again for its free replay. The model does not keep what lps knows of a
   delivery, so there any billed key can be sent or asked about.
 - A lost answer counts as billed. Each run sends once. `SigningKey` has the retries, the starter workspaces, and requests

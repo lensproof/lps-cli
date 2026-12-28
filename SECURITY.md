@@ -25,14 +25,15 @@
   copy's entry is named by the SHA-256 of the origin and the photo, and a random part, so
   someone who has the exact photo can see that copies of it were made. An entry holds the
   Idempotency-Key, when it was sent, whether it was delivered, the copy's id and the output
-  path, unsealed. A copy's path holds the photo's file name unless you chose another with
-  `--output`, so do not put who the copy is for in that path if it matters to you. Which copy
-  the entry is for, and so who it is for, is sealed to your records key. With `--plain-record`
-  it is a SHA-256 instead, which someone who has the photo and can read the file can check a
-  guess against. An entry that an lps before v0.5.0 left has such a hash as its name, until the
-  same `lps copy` runs again or it is removed. The empty file `copies.lock` keeps two runs
-  apart. A write that is cut off can leave such an entry behind as a hidden `.entry-` file,
-  which nothing removes.
+  path, unsealed. A copy's entry also lists the Idempotency-Keys of the other copies of that
+  photo that were sent before it, whoever they are for. A copy's path holds the photo's file
+  name unless you chose another with `--output`, so do not put who the copy is for in that
+  path if it matters to you. Which copy the entry is for, and so who it is for, is sealed to
+  your records key. With `--plain-record` it is a SHA-256 instead, which someone who has the
+  photo and can read the file can check a guess against. An entry that an lps before v0.5.0
+  left has such a hash as its name, until the same `lps copy` runs again or it is removed.
+  The empty file `copies.lock` keeps two runs apart. A write that is cut off can leave such
+  an entry behind as a hidden `.entry-` file, which nothing removes.
 - One marker per API origin and key, named by the SHA-256 of the origin and the key's public
   ID (never the secret), saying usage answered "approved" and when. It lets a batch skip
   repeated usage calls and counts for 24 hours.
